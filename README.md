@@ -15,4 +15,4 @@ What it finds and does:
 
 Integrations with the author's other apps are optional: when an app is missing or too old, its entries are hidden.
 
-License: MIT.
+License: GPL-3.0-or-later.

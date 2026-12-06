@@ -3,7 +3,7 @@ name = "lanceur"
 version = "0.2.1"
 edition = "2024"
 description = "Barre de lancement Alt+Espace : apps, jeux, fichiers, calcul, commandes"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 egui = "0.37.0"

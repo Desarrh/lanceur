@@ -1,6 +1,6 @@
 # Lanceur — stack technique (document de référence)
 
-Version 0.2.1, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail ni d'EGM.
+Version 0.2.2, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail ni d'EGM.
 
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
@@ -36,7 +36,7 @@ Version 0.2.1, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail
 - **Carte** : 680 px de large, coins arrondis et ombre de Windows 11 (DWM `DWMWA_WINDOW_CORNER_PREFERENCE`, gratuit), liseré de la couleur `accent` (`DWMWA_BORDER_COLOR`). Fond `surface` du thème du socle (crème / bleu nuit selon Windows).
 - **Acrylic/Mica : non fait.** Le fond système demande un client transparent ; le rendu CPU (BitBlt de softbuffer) peint opaque. Il faudrait passer au rendu GPU ou à une surface DirectComposition, ce qui coûte en RAM et en ouverture.
 - **Apparition** : 110 ms de fondu (fenêtre « layered » le temps de l'animation) et glissement de 10 px vers le haut, ease-out ; la saisie marche dès la 1re image. Pas de zoom : il faudrait redessiner à chaque image à une autre échelle.
-- **Champ** : 60 px, loupe `accent`, texte 20 px, aide qui change selon le préfixe ; un préfixe tapé (`p `, `d `, `y `, `v `, `k `, `c `, `g `, `yt `, `gh `) devient une **puce** pleine `accent` dans le champ (Retour arrière sur champ vide la retire).
+- **Champ** : 60 px, loupe `accent`, texte 20 px, aide qui change selon le préfixe ; un préfixe tapé (`p `, `d `, `y `, `v `, `t `, `n `, `k `, `c `, `g `, `yt `, `gh `) devient une **puce** pleine `accent` dans le champ (Retour arrière sur champ vide la retire).
 - **Barre vide** : puces cliquables des préfixes (icônes du socle, lettre en `muted`), résumé de Bilan en une ligne, puis sections « Texte sélectionné », « Dernière action », « Récents et fréquents ».
 - **Résultats** : sections en MAJUSCULES 11 px `muted` (Calcul, Apps, Jeux, Fichiers, Projets, Web, Actions…), groupées dans l'ordre de la meilleure ; lignes de 48 px, vraies icônes Windows (32 px) et jaquettes de jeux (2:3), sinon icône du socle sur pastille ; ligne active `sel_bg` + barre `accent` à gauche + touches dessinées (↵, Maj ↵ dossier, ↵ confirmer en `del`) ; calcul en 26 px sur une ligne de 66 px ; aperçu de couleur pour `#hex`.
 - **Pied** : raccourcis (↵ ouvrir · Maj+↵ dossier · Tab compléter · ↑↓ · Échap), remplacés par le message de la dernière action.
@@ -60,6 +60,7 @@ Intégrations (règle 4, masquées si absentes) :
 | `mode jeu` | `Vigie.exe --avant-jeu` / `--apres-jeu` | exe présent |
 | `bilan` | `Bilan.exe --resume` | marqueur `BilanCli` contient `resume` (Bilan ≥ 0.1.2) |
 | `t` | `Taches.exe --ajouter`, `--comprendre --json` (aperçu en direct), `--lister ma-journee|tout --json [--chercher]`, `--cocher <id>` | `TachesCli` contient `ajouter comprendre lister cocher` (Tâches ≥ 0.2.1) ; Entrée coche, Maj+Entrée ouvre Tâches |
+| `n` | `Penombre.exe --niveau <nom, 20, +5>`, `--urgence`, `--pause`, `--report`, `--noir`, `--etat --json` (état en tête) | `PenombreCli` contient `niveau urgence etat` (Pénombre ≥ 0.1.1) ; Maj+Entrée ouvre Pénombre |
 | `c` | `claude.exe` (PATH ou `%APPDATA%\Claude\claude-code\…`) | exe trouvé |
 
 ## 7. Mesures (24/11, i9-9900K, mode test invisible)

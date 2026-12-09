@@ -66,6 +66,7 @@ pub fn detecter() -> Apps {
     let memoire = existe(dev.join("memoire\\dist\\Memoire.exe"));
     let bilan = existe(dev.join("bilan\\dist\\Bilan.exe"));
     let taches = existe(dev.join("taches\\dist\\Taches.exe"));
+    let penombre = existe(dev.join("penombre\\dist\\Penombre.exe"));
     let a_mot = |exe: &Option<PathBuf>, cle: &str, mot: &str| exe.as_deref().and_then(|e| marqueur(e, cle)).is_some_and(|m| m.split_whitespace().any(|x| x == mot));
     let local = env("LOCALAPPDATA").unwrap_or_default();
     Apps {
@@ -74,6 +75,8 @@ pub fn detecter() -> Apps {
         bilan_resume: a_mot(&bilan, "BilanCli", "resume"),
         taches_cli: ["ajouter", "comprendre", "lister", "cocher"].iter().all(|m| a_mot(&taches, "TachesCli", m)),
         taches,
+        penombre_cli: ["niveau", "urgence", "etat"].iter().all(|m| a_mot(&penombre, "PenombreCli", m)),
+        penombre,
         tube,
         vigie,
         memoire,
@@ -109,6 +112,7 @@ pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
         Req::Sorties => sorties(),
         Req::TachesComprendre(t) => taches_comprendre(t, apps),
         Req::TachesLister(q) => taches_lister(q.as_deref(), apps),
+        Req::PenombreEtat => penombre_etat(apps),
     }
 }
 
@@ -192,6 +196,30 @@ fn ram(apps: &Apps) -> Vec<Res> {
         v.push(Res::new(Ico::Jauge, "Ouvrir Vigie", "Gestionnaire de tâches", Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
     }
     v
+}
+
+/// Ligne d'état de Pénombre (silencieuse si absent ou muet).
+fn penombre_etat(apps: &Apps) -> Vec<Res> {
+    let Some(exe) = &apps.penombre else { return vec![] };
+    let Ok((0, out)) = sysw::run_capture(exe, &["--etat", "--json"], Duration::from_millis(800)) else { return vec![] };
+    let Ok(j) = serde_json::from_str::<serde_json::Value>(&ligne(&out)) else { return vec![] };
+    if j.get("lance").and_then(|x| x.as_bool()) == Some(false) {
+        return vec![];
+    }
+    let niveau = j.get("niveau").and_then(|x| x.as_str()).unwrap_or("Réglage perso");
+    let mut sous = vec![];
+    if let Some(l) = j.get("luminosite").and_then(|x| x.as_f64()) {
+        sous.push(format!("luminosité {l:.0} %"));
+    }
+    if let Some(t) = j.get("teinte").and_then(|x| x.as_str()) {
+        sous.push(t.to_lowercase());
+    }
+    if let Some(p) = j.get("prochaine").and_then(|x| x.as_str()) {
+        sous.push(format!("prochaine bascule {p}"));
+    }
+    let mut r = Res::new(Ico::Jauge, format!("Pénombre : {niveau}"), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
+    r.section = Some("Pénombre".into());
+    vec![r]
 }
 
 fn bilan(apps: &Apps) -> Vec<Res> {

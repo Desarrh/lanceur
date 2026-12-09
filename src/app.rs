@@ -28,6 +28,7 @@ const PREFIXES: &[(&str, &str, socle::icons::Icon)] = &[
     ("y", "Tube", socle::icons::Icon::Play),
     ("v", "Mémoire", socle::icons::Icon::History),
     ("t", "Tâches", socle::icons::Icon::Check),
+    ("n", "Pénombre", socle::icons::Icon::Moon),
     ("k", "Vigie", socle::icons::Icon::Bolt),
     ("c", "Claude", socle::icons::Icon::Terminal),
     ("g", "Google", socle::icons::Icon::Link),
@@ -313,6 +314,7 @@ impl App {
             "v" => a.memoire_cherche,
             "c" => a.claude.is_some(),
             "t" => a.taches_cli,
+            "n" => a.penombre_cli,
             _ => true,
         }
     }
@@ -740,6 +742,7 @@ impl App {
             Some("k") => "Quel serveur ? nom ou :port",
             Some("c") => "Quelle session Claude ?",
             Some("t") => "Nouvelle tâche (demain 18h #liste !) ou recherche",
+            Some("n") => "Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence",
             Some(_) => "Rechercher sur le web",
             None if self.sel.is_some() => "Texte sélectionné : choisis une action, ou tape…",
             None => "Rechercher une app, un jeu, un fichier, calculer…",

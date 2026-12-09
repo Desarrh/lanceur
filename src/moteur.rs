@@ -114,6 +114,8 @@ pub enum Req {
     TachesComprendre(String),
     /// `Taches.exe --lister … --json` : `None` = Ma journée, `Some(t)` = recherche dans tout.
     TachesLister(Option<String>),
+    /// `Penombre.exe --etat --json` : niveau actuel.
+    PenombreEtat,
 }
 
 /// Apps maison trouvées, avec ce que leur CLI sait faire (règle 4 : absente = entrée masquée).
@@ -130,6 +132,9 @@ pub struct Apps {
     pub taches: Option<PathBuf>,
     /// `TachesCli` contient `ajouter comprendre lister cocher`.
     pub taches_cli: bool,
+    pub penombre: Option<PathBuf>,
+    /// `PenombreCli` contient `niveau urgence etat`.
+    pub penombre_cli: bool,
     pub code: Option<PathBuf>,
     pub wt: Option<PathBuf>,
     pub claude: Option<PathBuf>,
@@ -425,6 +430,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
             return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, "Mémoire : recherche…", reste, Action::Rien)] } else { v };
         }
         "t" if (a_espace || tete == "t") && cx.apps.taches_cli => return taches(reste, cx, reqs),
+        "n" if (a_espace || tete == "n") && cx.apps.penombre_cli => return penombre(reste, cx, reqs),
         "k" if a_espace => return tuer(reste, cx, reqs),
         "p" if a_espace => {
             return trier(chercher(reste, cx, Some(Genre::Jeu), 8), reste, cx);
@@ -568,6 +574,49 @@ fn taches(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         v.push(Res::new(Ico::Tache, "Ma journée est vide", "Tape « t » puis ta tâche pour l'ajouter", Action::Rien));
     }
     v.extend(liste);
+    v
+}
+
+/// `n` : état et niveaux de Pénombre ; `n nuit`, `n 20` (%), `n +5`, `n urgence`.
+fn penombre(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
+    let Some(exe) = &cx.apps.penombre else { return vec![] };
+    let e = exe.to_string_lossy().into_owned();
+    let cmd = |titre: String, sous: &str, args: &[&str]| {
+        let mut r = Res::new(Ico::Jauge, titre, sous, Action::Sortie { exe: e.clone(), args: args.iter().map(|a| a.to_string()).collect() });
+        r.alt = Some(Action::Ouvrir { cible: e.clone(), args: None, dossier: None });
+        r.section = Some("Pénombre".into());
+        r
+    };
+    let q = reste.trim().to_lowercase();
+    let mut v = vec![];
+    if q.is_empty() {
+        v.extend(asyncs(cx, &Req::PenombreEtat, reqs));
+    }
+    let nombre = q.trim_end_matches('%').trim();
+    if !q.is_empty() && (nombre.parse::<u8>().is_ok() || (q.starts_with(['+', '-']) && q.parse::<i32>().is_ok())) {
+        let titre = if q.starts_with(['+', '-']) { format!("Luminosité {q}") } else { format!("Luminosité {nombre} %") };
+        v.push(cmd(titre, "Pénombre", &["--niveau", if q.starts_with(['+', '-']) { &q } else { nombre }]));
+        return v;
+    }
+    let choix: [(&str, &str, &[&str]); 8] = [
+        ("Jour", "Écran normal", &["--niveau", "jour"]),
+        ("Soir", "Chaud, rétroéclairage au minimum", &["--niveau", "soir"]),
+        ("Nuit", "Sombre et rouge", &["--niveau", "nuit"]),
+        ("Grotte", "Presque noir, zéro bleu", &["--niveau", "grotte"]),
+        ("Urgence", "Tout remettre à la normale", &["--urgence"]),
+        ("Pause 1 min", "Couleurs normales une minute", &["--pause"]),
+        ("Encore 15 min", "Retarde la bascule automatique", &["--report"]),
+        ("Noir pur", "Éteint l'écran", &["--noir"]),
+    ];
+    let mut s: Vec<(i32, Res)> = choix
+        .iter()
+        .filter_map(|(t, sous, a)| {
+            let sc = if q.is_empty() { Some(0) } else { socle::fuzzy::score(t, &q) }?;
+            Some((sc, cmd(t.to_string(), sous, a)))
+        })
+        .collect();
+    s.sort_by(|a, b| b.0.cmp(&a.0));
+    v.extend(s.into_iter().map(|x| x.1));
     v
 }
 
@@ -745,6 +794,27 @@ mod tests {
         assert_eq!(r[0].sous, "courses · demain 18:00 · ★");
         let (_, reqs) = requete("t", &cx(&m, None));
         assert_eq!(reqs, vec![Req::TachesLister(None)]);
+    }
+
+    #[test]
+    fn penombre() {
+        let mut m = monde();
+        let (r, _) = requete("n nuit", &cx(&m, None));
+        assert!(r.iter().all(|x| x.section.as_deref() != Some("Pénombre")));
+        m.apps.penombre = Some(PathBuf::from("C:\\Dev\\penombre\\dist\\Penombre.exe"));
+        m.apps.penombre_cli = true;
+        let sortie = |a: &[&str]| Action::Sortie { exe: "C:\\Dev\\penombre\\dist\\Penombre.exe".into(), args: a.iter().map(|x| x.to_string()).collect() };
+        let (r, _) = requete("n nuit", &cx(&m, None));
+        assert_eq!(r[0].action, sortie(&["--niveau", "nuit"]));
+        let (r, _) = requete("n 20", &cx(&m, None));
+        assert_eq!((r[0].titre.as_str(), &r[0].action), ("Luminosité 20 %", &sortie(&["--niveau", "20"])));
+        let (r, _) = requete("n +5", &cx(&m, None));
+        assert_eq!(r[0].action, sortie(&["--niveau", "+5"]));
+        let (r, _) = requete("n urgence", &cx(&m, None));
+        assert_eq!(r[0].action, sortie(&["--urgence"]));
+        let (r, reqs) = requete("n", &cx(&m, None));
+        assert_eq!(reqs, vec![Req::PenombreEtat]);
+        assert_eq!(r.len(), 8);
     }
 
     #[test]

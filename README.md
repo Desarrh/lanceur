@@ -1,5 +1,7 @@
 # Lanceur
 
+**[⬇ Télécharger Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)** · **[⬇ Download Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)**
+
 Keyboard launcher bar for Windows: press **Alt+Space**, type two letters, press Enter.
 Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon, starts with Windows), ~0 % CPU at rest.
 
@@ -15,9 +17,9 @@ What it finds and does:
 
 ## English and French
 
-The interface is available in English and French. It follows the Windows display language; to switch, open the bar and type `language` (`langue` in French), or set `"langue": "en"` / `"fr"` in `settings.json`. Command names work in both languages, so `--action "sleep"` and `--action "veille"` both do the same thing in the English interface.
+The interface is available in English and French. It follows the Windows regional format, then the display language; to switch, open the bar and type `language` (`langue` in French), or set `"langue": "en"` / `"fr"` in `settings.json`. Command names work in both languages, so `--action "sleep"` and `--action "veille"` both do the same thing in the English interface.
 
-*En français :* l'interface suit la langue de Windows ; tape `langue` dans la barre pour en changer.
+*En français :* l'interface suit les formats régionaux de Windows ; tape `langue` dans la barre pour en changer.
 
 Integrations with the author's other apps are optional: when an app is missing or too old, its entries are hidden.
 

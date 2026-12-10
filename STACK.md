@@ -1,6 +1,6 @@
 # Lanceur — stack technique (document de référence)
 
-Version 0.3.0. Audit ponytail et revue à froid faits le 10/12.
+Version 0.3.1. Audit ponytail et revue à froid faits le 10/12.
 
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
@@ -13,7 +13,7 @@ Version 0.3.0. Audit ponytail et revue à froid faits le 10/12.
 |---|---|
 | Langage | Rust 2024, rustc 1.99.1 MSVC |
 | UI | egui 0.37 + winit 0.30 + rendu CPU (`hdrshot-egui-backend` + `softbuffer`), boucle reprise de Bilan |
-| Socle | v0.1.7 (traduction : `socle::i18n`, table `lang/en.txt`), features `ui settings crash instance update testmode` (recherche floue `socle::fuzzy`) |
+| Socle | v0.1.8 (traduction : `socle::i18n`, table `lang/en.txt`), features `ui settings crash instance update testmode` (recherche floue `socle::fuzzy`) |
 | Win32 | `windows-sys` 0.61 (raccourci, icône, registre, TCP, presse-papiers, ShellExecute) ; `windows` 0.62 (COM : Core Audio, IPolicyConfig, UI Automation) |
 | Réseau | `curl.exe` de Windows, une fois par jour, pour les taux BCE |
 

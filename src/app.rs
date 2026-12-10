@@ -134,6 +134,8 @@ enum Evt {
     Fichiers(Arc<Fichiers>, Option<std::time::SystemTime>),
     Async(Req, Vec<Res>),
     Fait(Result<Option<String>, String>),
+    /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
+    Action(Result<Option<String>, String>, Appris, Option<Res>),
     Maj(Option<socle::update::Release>),
     Icone(String, Option<crate::icones::Img>),
 }
@@ -164,6 +166,8 @@ pub struct App {
     pub cacher: bool,
     pub quitter: bool,
     focus: bool,
+    /// Texte remplacé par le code (Tab, puce, complétion) : remettre le curseur à la fin.
+    curseur_fin: bool,
     /// Préfixe affiché en puce dans le champ (`p`, `y`…) ; `q` ne contient alors que le reste.
     prefixe: Option<&'static str>,
     /// Icônes Windows et jaquettes : clé `Res::img` → texture (None = en cours ou introuvable).
@@ -219,6 +223,7 @@ impl App {
             cacher: false,
             quitter: false,
             focus: true,
+            curseur_fin: false,
             prefixe: None,
             icones: HashMap::new(),
             tx_ico,
@@ -226,12 +231,17 @@ impl App {
         };
         app.charger_fichiers();
         app.recharger(); // taux de change du jour, en fond
-        if socle::update::due(app.s.last_update_check) && !socle::testmode::enabled() {
-            app.s.last_update_check = moteur::maintenant();
-            app.saver.touch();
-            app.fond(move || Evt::Maj(UPDATER.check().ok().flatten()));
-        }
+        app.verifier_maj();
         app
+    }
+
+    /// Une fois par jour : au démarrage, puis à l'ouverture (l'app reste des semaines en fond).
+    fn verifier_maj(&mut self) {
+        if socle::update::due(self.s.last_update_check) && !socle::testmode::enabled() {
+            self.s.last_update_check = moteur::maintenant();
+            self.saver.touch();
+            self.fond(move || Evt::Maj(UPDATER.check().ok().flatten()));
+        }
     }
 
     fn fond(&self, f: impl FnOnce() -> Evt + Send + 'static) {
@@ -266,6 +276,7 @@ impl App {
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
         self.relire_snippets();
+        self.verifier_maj();
         self.q.clear();
         self.prefixe = None;
         if self.d.apps.bilan_resume && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
@@ -404,6 +415,10 @@ impl App {
             }
         }
         self.i = self.i.min(res.len().saturating_sub(1));
+        // La confirmation vaut pour un résultat, pas pour un numéro de ligne : la liste a pu bouger.
+        if self.confirm.is_some_and(|c| res.get(c).map(|r| &r.action) != self.res.get(c).map(|r| &r.action)) {
+            self.confirm = None;
+        }
         self.res = res;
         for r in reqs {
             if !self.en_cours.insert(r.clone()) {
@@ -509,6 +524,15 @@ impl App {
                         changer = true;
                     }
                 }
+                Evt::Action(r, appris, derniere) => {
+                    if let Err(e) = r {
+                        self.msg = Some((e, true));
+                    }
+                    self.s.appris = appris;
+                    self.s.derniere = derniere;
+                    self.saver.touch();
+                    changer = true;
+                }
                 Evt::Maj(m) => {
                     self.maj = m;
                     changer = true;
@@ -578,6 +602,7 @@ impl App {
                 self.prefixe = None;
                 self.normaliser();
                 self.focus = true;
+                self.curseur_fin = true;
                 self.calculer();
                 return;
             }
@@ -659,12 +684,14 @@ impl App {
     pub fn handle_keys(&mut self) {
         let n = self.res.len();
         let retour_vide = self.q.is_empty() && self.prefixe.is_some();
-        let (bas, haut, entree, maj_entree, echap, tab, retour) = self.ctx.input_mut(|i| {
+        let (bas, haut, maj_entree, entree, echap, tab, retour) = self.ctx.input_mut(|i| {
+            let maj_entree = i.consume_key(Modifiers::SHIFT, Key::Enter);
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                maj_entree,
+                // Après Maj+Entrée : egui ignore un Maj en trop, `NONE` l'avalerait.
                 i.consume_key(Modifiers::NONE, Key::Enter),
-                i.consume_key(Modifiers::SHIFT, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
                 i.consume_key(Modifiers::NONE, Key::Tab),
                 retour_vide && i.consume_key(Modifiers::NONE, Key::Backspace),
@@ -695,6 +722,7 @@ impl App {
             // Complète avec le titre (utile pour « d proj », « p jeu »).
             let nom = r.titre.split(" : ").next().unwrap_or(&r.titre).to_string();
             self.q = if self.prefixe.is_some() { format!("{nom} ") } else { nom };
+            self.curseur_fin = true;
             self.calculer();
         }
         if entree {
@@ -770,6 +798,14 @@ impl App {
                 .hint_text(egui::RichText::new(aide).color(p.muted))
                 .desired_width(edit_rect.width()),
         );
+        if std::mem::take(&mut self.curseur_fin)
+            && let Some(mut etat) = egui::TextEdit::load_state(ui.ctx(), resp.id)
+        {
+            let fin = egui::text::CCursor::new(self.q.chars().count());
+            etat.cursor.set_char_range(Some(egui::text::CCursorRange::one(fin)));
+            etat.store(ui.ctx(), resp.id);
+            ui.ctx().request_repaint();
+        }
         if self.focus {
             resp.request_focus();
             self.focus = false;
@@ -923,6 +959,7 @@ impl App {
                 self.prefixe = PREFIXES.iter().find(|x| x.0 == t).map(|x| x.0);
             }
             self.focus = true;
+            self.curseur_fin = true;
             self.calculer();
         }
         if let Some((k, alt)) = clic {
@@ -947,7 +984,10 @@ impl App {
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
         let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0 };
-        self.fond(move || Evt::Fait(App::action_directe(&d, &mut s, &q)));
+        self.fond(move || {
+            let r = App::action_directe(&d, &mut s, &q);
+            Evt::Action(r, s.appris, s.derniere)
+        });
     }
 }
 

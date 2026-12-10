@@ -451,7 +451,8 @@ fn main() {
         _ => {}
     }
     let settings = app::Settings::load();
-    if !socle::testmode::enabled() {
+    // Pas depuis un build de dev : Windows relancerait `target\debug` au prochain démarrage.
+    if !socle::testmode::enabled() && !cfg!(debug_assertions) {
         let _ = fond::autostart_set(settings.demarrage);
     }
     let donnees = app::charger(false);

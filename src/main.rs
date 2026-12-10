@@ -99,7 +99,7 @@ fn opacite(h: isize, a: Option<u8>) {
 const ANIM_MS: f32 = 110.0;
 
 /// Écran sous la souris (l'utilisateur regarde là), barre au quart supérieur.
-fn position(w: &Window, hauteur_px: f64) -> Option<PhysicalPosition<i32>> {
+fn position(w: &Window) -> Option<PhysicalPosition<i32>> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut pt = POINT { x: 0, y: 0 };
@@ -115,7 +115,6 @@ fn position(w: &Window, hauteur_px: f64) -> Option<PhysicalPosition<i32>> {
         .or_else(|| w.primary_monitor())?;
     let (p, s) = (m.position(), m.size());
     let larg = app::LARGEUR as f64 * m.scale_factor();
-    let _ = hauteur_px;
     Some(PhysicalPosition::new(p.x + ((s.width as f64 - larg) / 2.0) as i32, p.y + (s.height as f64 * 0.22) as i32))
 }
 
@@ -134,7 +133,7 @@ impl Runner {
         let h = app.hauteur();
         self.hauteur = h;
         let _ = gfx.window.request_inner_size(LogicalSize::new(app::LARGEUR, h));
-        let pos = position(&gfx.window, h as f64 * gfx.window.scale_factor());
+        let pos = position(&gfx.window);
         if let Some(p) = pos {
             gfx.window.set_outer_position(PhysicalPosition::new(p.x, p.y + 10));
         }
@@ -300,6 +299,9 @@ impl ApplicationHandler<Evt> for Runner {
                 let _ = p.send_event(Evt::Instance(args));
             });
         }
+        // La barre démarre cachée : être arrivé ici vaut « la nouvelle version marche ». Sans cet
+        // appel, le socle remettrait l'ancienne au 3e lancement.
+        socle::update::confirm_started();
         // Mode test : ouvre la barre invisible avec une requête, pour la capture.
         if socle::testmode::enabled() {
             self.afficher(None);
@@ -345,6 +347,11 @@ impl ApplicationHandler<Evt> for Runner {
                     if let Some(g) = &self.gfx {
                         g.window.request_redraw();
                     }
+                }
+            }
+            Evt::Fond(fond::Fond::Demarrage(on)) => {
+                if let Some(app) = self.app.as_mut() {
+                    app.set_demarrage(on);
                 }
             }
             Evt::Fond(fond::Fond::Quitter) => {
@@ -411,7 +418,7 @@ fn main() {
             return;
         }
         let mut s = app::Settings::load();
-        let d = app::charger(&s.appris, false);
+        let d = app::charger(false);
         let r = app::App::action_directe(&d, &mut s, &q);
         let _ = socle::settings::save(app::APP, &s);
         match r {
@@ -447,7 +454,7 @@ fn main() {
     if !socle::testmode::enabled() {
         let _ = fond::autostart_set(settings.demarrage);
     }
-    let donnees = app::charger(&settings.appris, false);
+    let donnees = app::charger(false);
 
     let Ok(event_loop) = EventLoop::<Evt>::with_user_event().build() else { return };
     let proxy = event_loop.create_proxy();

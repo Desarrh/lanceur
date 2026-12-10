@@ -385,8 +385,8 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
             if code != 0 && args.first().map(String::as_str) == Some("--copier") {
                 return Err("Mémoire n'a pas copié cet élément (protégé ou disparu)".into());
             }
-            if code != 0 && l.is_empty() {
-                return Err(format!("échec (code {code})"));
+            if code != 0 {
+                return Err(if l.is_empty() { format!("échec (code {code})") } else { l });
             }
             match args.first().map(String::as_str) {
                 Some("--ajouter") => return Ok(Some("Tâche ajoutée".into())),
@@ -443,6 +443,15 @@ mod tests {
         assert_eq!(marqueur(&f, "VigieCli").as_deref(), Some("avant-jeu etat-dev couper-dev"));
         assert_eq!(marqueur(&f, "MemoireCli"), None);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn ajout_rate_annonce_comme_rate() {
+        let f = std::env::temp_dir().join(format!("lanceur-test-rate-{}.bat", std::process::id()));
+        std::fs::write(&f, "@echo base verrouillee\r\n@exit /b 1\r\n").unwrap();
+        let a = Action::Sortie { exe: f.to_string_lossy().into_owned(), args: vec!["--ajouter".into(), "x".into()] };
+        assert_eq!(executer(&a), Err("base verrouillee".into()));
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

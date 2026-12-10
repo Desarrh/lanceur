@@ -6,7 +6,6 @@ use egui::{Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -112,12 +111,6 @@ impl Settings {
     }
 }
 
-/// Changement demandé depuis le menu de l'icône (autre thread) : 0 rien, 1 activé, 2 désactivé.
-static DEMARRAGE: AtomicU8 = AtomicU8::new(0);
-pub fn set_demarrage(on: bool) {
-    DEMARRAGE.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-}
-
 /// Ce qui se lit lentement (apps, jeux, projets, apps maison, taux).
 pub struct Donnees {
     pub items: Vec<Item>,
@@ -127,13 +120,12 @@ pub struct Donnees {
     pub taux: crate::calc::Rates,
 }
 
-pub fn charger(appris: &Appris, reseau: bool) -> Donnees {
+pub fn charger(reseau: bool) -> Donnees {
     let items = sources::items();
     let mut index = socle::fuzzy::Index::new();
     for it in &items {
         index.push(&it.nom, 0);
     }
-    let _ = appris; // le bonus d'usage est ajouté au moment de la recherche
     Donnees { items, index, projets: sources::projets(), apps: integr::detecter(), taux: integr::taux(reseau) }
 }
 
@@ -167,6 +159,7 @@ pub struct App {
     tx: Sender<Evt>,
     rx: Receiver<Evt>,
     maj: Option<socle::update::Release>,
+    maj_en_cours: bool,
     /// La barre doit se cacher (lu par la boucle principale).
     pub cacher: bool,
     pub quitter: bool,
@@ -222,6 +215,7 @@ impl App {
             tx,
             rx,
             maj: None,
+            maj_en_cours: false,
             cacher: false,
             quitter: false,
             focus: true,
@@ -265,13 +259,13 @@ impl App {
     }
 
     fn recharger(&mut self) {
-        let appris = self.s.appris.clone();
         self.charge_le = Instant::now();
-        self.fond(move || Evt::Donnees(Arc::new(charger(&appris, true))));
+        self.fond(move || Evt::Donnees(Arc::new(charger(true))));
     }
 
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
+        self.relire_snippets();
         self.q.clear();
         self.prefixe = None;
         if self.d.apps.bilan_resume && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
@@ -501,6 +495,10 @@ impl App {
                     changer = true;
                 }
                 Evt::Fait(r) => {
+                    // Une installation réussie quitte le processus : arriver ici = elle a échoué ou autre action.
+                    if r.is_err() {
+                        self.maj_en_cours = false;
+                    }
                     match r {
                         Ok(Some(m)) => self.msg = Some((m, false)),
                         Ok(None) => {}
@@ -517,17 +515,6 @@ impl App {
                 }
             }
         }
-        match DEMARRAGE.swap(0, Ordering::Relaxed) {
-            1 => {
-                self.s.demarrage = true;
-                self.saver.touch();
-            }
-            2 => {
-                self.s.demarrage = false;
-                self.saver.touch();
-            }
-            _ => {}
-        }
         if changer {
             self.calculer();
         }
@@ -543,12 +530,34 @@ impl App {
         let _ = self.saver.flush(APP, &self.s);
     }
 
+    /// Les snippets se modifient à la main dans settings.json : relus avant d'écrire, sinon effacés.
+    fn relire_snippets(&mut self) {
+        if let Ok(b) = std::fs::read(socle::settings::path(APP))
+            && let Ok(s) = serde_json::from_slice::<Settings>(&b)
+        {
+            self.s.snippets = s.snippets;
+        }
+    }
+
+    /// Case « Démarrer avec Windows » du menu de l'icône. Écrit tout de suite : la barre est
+    /// cachée, rien d'autre ne le ferait avant « Quitter ».
+    pub fn set_demarrage(&mut self, on: bool) {
+        self.relire_snippets();
+        self.s.demarrage = on;
+        self.saver.touch();
+        self.flush();
+    }
+
     /// Exécute le résultat `i` (`alt` = Maj+Entrée).
     fn choisir(&mut self, i: usize, alt: bool) {
         let Some(r) = self.res.get(i).cloned() else { return };
         let action = if alt { r.alt.clone().unwrap_or(r.action.clone()) } else { r.action.clone() };
         if r.cle.as_deref() == Some("maj") {
-            if let Some(m) = self.maj.clone() {
+            if let Some(m) = self.maj.clone()
+                && !self.maj_en_cours
+            {
+                self.maj_en_cours = true;
+                self.flush();
                 self.msg = Some(("Mise à jour en cours…".into(), false));
                 self.fond(move || Evt::Fait(UPDATER.install(&m, &|_| {}).and_then(|exe| socle::update::relaunch(&exe)).map(|_| {
                     std::process::exit(0);
@@ -630,6 +639,10 @@ impl App {
                     s.appris.noter(q, c);
                 }
                 if let Action::Remplir(t) = &r.action {
+                    // « volume » complète en « vol », qui se complète en lui-même : il manque la valeur.
+                    if t == q {
+                        return Err(format!("« {q} » : il manque la suite"));
+                    }
                     return App::action_directe(d, s, t);
                 }
                 s.derniere = Some(r.clone());
@@ -856,7 +869,7 @@ impl App {
                         let calc = r.ico == Ico::Calc && *h == LIGNE_CALC;
                         let taille = if calc { 26.0 } else { 15.0 };
                         let g = socle::ui::highlighted(ui, &r.titre, if calc { "" } else { &q_hl }, FontId::proportional(taille), p.text, p.accent, max_w);
-                        let ty = if r.sous.is_empty() { row.center().y - g.size().y / 2.0 } else { row.top() + if calc { 6.0 } else { 6.0 } };
+                        let ty = if r.sous.is_empty() { row.center().y - g.size().y / 2.0 } else { row.top() + 6.0 };
                         let gy = g.size().y;
                         painter.galley(pos2(x, ty), g, p.text);
                         if !r.sous.is_empty() {
@@ -889,12 +902,10 @@ impl App {
                     }
                 }
             }
-            y += haut_liste + 8.0;
         }
 
         // --- Pied : message ou raccourcis ---
         let pied = Rect::from_min_size(pos2(plein.left(), plein.bottom() - PIED), vec2(plein.width(), PIED));
-        let _ = y;
         ui.painter().hline(plein.x_range(), pied.top(), egui::Stroke::new(1.0, socle::theme::blend(p.surface, p.border, 0.6)));
         match &self.msg {
             Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 16.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, pied.width() - 32.0),
@@ -963,5 +974,17 @@ fn icone(i: Ico) -> socle::icons::Icon {
         Ico::Video => Icon::Play,
         Ico::Repeter => Icon::Refresh,
         Ico::Texte => Icon::TextFile,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_incomplete_ne_boucle_pas() {
+        let d = Donnees { items: vec![], index: socle::fuzzy::Index::new(), projets: vec![], apps: Apps::default(), taux: Default::default() };
+        let mut s = Settings::default();
+        assert!(App::action_directe(&d, &mut s, "volume").is_err());
     }
 }

@@ -17,6 +17,8 @@ pub enum Fond {
     Afficher { sel: Option<String> },
     /// La sélection est arrivée après l'ouverture de la barre.
     Selection(String),
+    /// Case « Démarrer avec Windows » basculée dans le menu.
+    Demarrage(bool),
     Quitter,
 }
 
@@ -169,7 +171,7 @@ unsafe fn menu(hwnd: HWND) {
             CMD_DEMARRAGE => {
                 let on = !autostart_on();
                 let _ = autostart_set(on);
-                crate::app::set_demarrage(on);
+                send(Fond::Demarrage(on));
             }
             CMD_QUITTER => send(Fond::Quitter),
             _ => {}

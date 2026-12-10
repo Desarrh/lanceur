@@ -313,7 +313,7 @@ pub fn lire_explorateur(f: &Path) -> Option<Fichiers> {
     let n = u32::from_le_bytes(b.get(8..12)?.try_into().ok()?) as usize;
     let mut out = Fichiers::vide();
     // Correspondance nœud de l'Explorateur → entrée gardée (u32::MAX = exclu).
-    let mut map: Vec<u32> = Vec::with_capacity(n);
+    let mut map: Vec<u32> = Vec::with_capacity(n.min(b.len() / 7)); // `n` vient du fichier : jamais cru sur parole
     let mut k = 12;
     for _ in 0..n {
         let parent = u32::from_le_bytes(b.get(k..k + 4)?.try_into().ok()?);
@@ -409,6 +409,9 @@ mod tests {
         assert_eq!(fx.len(), 3, "node_modules et son contenu sont exclus");
         let hit = fx.index.search("a.txt", 1)[0].index;
         assert_eq!(fx.chemin(hit), PathBuf::from("C:\\Users\\a.txt"));
+        // Nombre d'entrées délirant : refusé sans réserver des gigaoctets.
+        std::fs::write(&f, b"EXPLIDX2\xff\xff\xff\xff").unwrap();
+        assert!(lire_explorateur(&f).is_none());
         let _ = std::fs::remove_dir_all(d);
     }
 

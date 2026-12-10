@@ -327,7 +327,9 @@ fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
     if (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace) {
         v.push(web("Ouvrir le lien", &court, t.to_string()));
     }
-    if (t.len() > 2 && t.as_bytes().get(1) == Some(&b':') || t.starts_with("\\\\")) && std::path::Path::new(t).exists() {
+    // Chemin réseau : proposé sans vérifier, sinon ouvrir la barre contacterait le serveur (gel, identifiants envoyés).
+    let reseau = t.starts_with("\\\\") && !t.contains('\n');
+    if reseau || t.len() > 2 && t.as_bytes().get(1) == Some(&b':') && std::path::Path::new(t).exists() {
         v.push(Res::new(Ico::Dossier, "Ouvrir le chemin", &court, Action::Ouvrir { cible: t.to_string(), args: None, dossier: None }));
     }
     if let Some(c) = calc::eval(t, cx.taux) {
@@ -344,6 +346,8 @@ fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
     v.push(web("Chercher sur le web", &court, format!("https://www.google.com/search?q={}", url(t))));
     v
 }
+
+const REFAIRE: &str = "! · refaire · ";
 
 /// Résultats pour une requête, et le travail lent à lancer.
 pub fn requete(q: &str, cx: &Ctx) -> (Vec<Res>, Vec<Req>) {
@@ -372,8 +376,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         }
         if let Some(d) = cx.derniere {
             let mut r = d.clone();
-            r.sous = format!("! · refaire · {}", r.sous);
-            r.confirmer = false;
+            r.sous = format!("{REFAIRE}{}", r.sous.trim_start_matches(REFAIRE));
             r.section = Some("Dernière action".into());
             v.push(r);
         }
@@ -429,14 +432,14 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
             let v = asyncs(cx, &Req::Memoire(reste.to_string()), reqs);
             return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, "Mémoire : recherche…", reste, Action::Rien)] } else { v };
         }
-        "t" if (a_espace || tete == "t") && cx.apps.taches_cli => return taches(reste, cx, reqs),
-        "n" if (a_espace || tete == "n") && cx.apps.penombre_cli => return penombre(reste, cx, reqs),
+        "t" if cx.apps.taches_cli => return taches(reste, cx, reqs),
+        "n" if cx.apps.penombre_cli => return penombre(reste, cx, reqs),
         "k" if a_espace => return tuer(reste, cx, reqs),
         "p" if a_espace => {
             return trier(chercher(reste, cx, Some(Genre::Jeu), 8), reste, cx);
         }
-        "d" if a_espace || tete == "d" => return dev(reste, cx),
-        "c" if (a_espace || tete == "c") && cx.apps.claude.is_some() => {
+        "d" => return dev(reste, cx),
+        "c" if cx.apps.claude.is_some() => {
             let v = asyncs(cx, &Req::Claude, reqs);
             if reste.is_empty() {
                 return v.into_iter().take(12).collect();
@@ -459,7 +462,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         }
         _ => {}
     }
-    if (tete == "ram" && !a_espace) && cx.apps.vigie.is_some() || tete == "ram" && reste.is_empty() {
+    if tete == "ram" && reste.is_empty() {
         return asyncs(cx, &Req::Ram, reqs);
     }
     if tete == "bilan" && reste.is_empty() && cx.apps.bilan_resume {
@@ -764,6 +767,17 @@ mod tests {
         assert_eq!(r[0].titre, "Hades");
         let (r, _) = requete("2+3*4", &cx(&m, None));
         assert_eq!(r[0].action, Action::Copier("14".into()));
+    }
+
+    #[test]
+    fn derniere_action_garde_sa_confirmation() {
+        let m = monde();
+        let veille = Res::new(Ico::Commande, "Veille", "Windows", Action::Sys(Sys::Veille)).confirmer();
+        let (r, _) = requete("", &cx(&m, Some(&veille)));
+        assert!(r[0].confirmer, "Alt+Espace puis Entrée ne doit pas mettre en veille");
+        // Rechoisie puis réaffichée : le sous-titre ne s'allonge pas.
+        let (r2, _) = requete("", &cx(&m, Some(&r[0])));
+        assert_eq!(r2[0].sous, r[0].sous);
     }
 
     #[test]

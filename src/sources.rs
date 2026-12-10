@@ -1,6 +1,7 @@
 //! Ce qu'on peut lancer : apps du menu Démarrer, apps maison (`C:\Dev\*\dist`), jeux, projets,
 //! fichiers et dossiers. Tout est lu sur un thread de fond ; rien ici ne touche à l'interface.
 use serde::{Deserialize, Serialize};
+use socle::tr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,13 +86,13 @@ fn maison(v: &mut Vec<Item>) {
                 continue;
             }
             let cible = p.to_string_lossy().into_owned();
-            v.push(Item { genre: Genre::Maison, nom, img: Some(format!("p:{cible}")), cible, detail: "App maison".into() });
+            v.push(Item { genre: Genre::Maison, nom, img: Some(format!("p:{cible}")), cible, detail: tr!("App maison").into() });
         }
     }
     let ult = racine_dev().join("Launcher\\src-tauri\\target\\release\\Ultimate.exe");
     if ult.is_file() {
         let cible = ult.to_string_lossy().into_owned();
-        v.push(Item { genre: Genre::Maison, nom: "Ultimate".into(), img: Some(format!("p:{cible}")), cible, detail: "App maison · jeux".into() });
+        v.push(Item { genre: Genre::Maison, nom: "Ultimate".into(), img: Some(format!("p:{cible}")), cible, detail: tr!("App maison · jeux").into() });
     }
 }
 
@@ -130,7 +131,7 @@ fn jeux(v: &mut Vec<Item>) {
         if let Ok(js) = serde_json::from_slice::<Vec<JeuUltimate>>(&b) {
             for j in js.into_iter().filter(|j| j.installed && !j.launch.is_empty() && !j.name.is_empty()) {
                 let img = img_jeu(&j.id, j.steam_appid, &j.cover);
-                v.push(Item { genre: Genre::Jeu, nom: j.name, cible: j.launch, detail: format!("Jeu · {}", source(&j.source)), img });
+                v.push(Item { genre: Genre::Jeu, nom: j.name, cible: j.launch, detail: tr!("Jeu · {source}", source = source(&j.source)), img });
             }
             return;
         }
@@ -178,7 +179,7 @@ fn steam(v: &mut Vec<Item>) {
                 continue;
             }
             let img = img_jeu(&format!("steam-{id}"), id.parse().ok(), "");
-            v.push(Item { genre: Genre::Jeu, nom, cible: format!("steam://rungameid/{id}"), detail: "Jeu · Steam".into(), img });
+            v.push(Item { genre: Genre::Jeu, nom, cible: format!("steam://rungameid/{id}"), detail: tr!("Jeu · {source}", source = "Steam"), img });
         }
     }
 }
@@ -208,7 +209,7 @@ fn epic(v: &mut Vec<Item>) {
             continue;
         }
         let cible = format!("com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true", s("CatalogNamespace"), s("CatalogItemId"), s("AppName"));
-        v.push(Item { genre: Genre::Jeu, nom: s("DisplayName"), cible, detail: "Jeu · Epic".into(), img: None });
+        v.push(Item { genre: Genre::Jeu, nom: s("DisplayName"), cible, detail: tr!("Jeu · {source}", source = "Epic"), img: None });
     }
 }
 

@@ -1,6 +1,7 @@
 //! Vie en arrière-plan : raccourci global Alt+Espace, icône de la zone de notification,
 //! démarrage avec Windows (clé Run de l'utilisateur). Un thread à part avec sa boucle de messages :
 //! aucun sondage, CPU nul au repos.
+use socle::tr;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -63,13 +64,13 @@ unsafe fn run(tx: std::sync::mpsc::Sender<Result<(), String>>) {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         if hwnd.is_null() {
-            let _ = tx.send(Err("fenêtre de fond impossible".into()));
+            let _ = tx.send(Err(tr!("fenêtre de fond impossible").into()));
             return;
         }
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w("TaskbarCreated").as_ptr()));
         tray(hwnd, NIM_ADD);
         let ok = RegisterHotKey(hwnd, ID_HOTKEY, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) != 0;
-        let _ = tx.send(if ok { Ok(()) } else { Err("Alt+Espace est déjà pris par une autre app".into()) });
+        let _ = tx.send(if ok { Ok(()) } else { Err(tr!("Alt+Espace est déjà pris par une autre app").into()) });
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -91,7 +92,7 @@ unsafe fn tray(hwnd: HWND, op: u32) {
         if nid.hIcon.is_null() {
             nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
-        for (d, s) in nid.szTip.iter_mut().zip("Lanceur (Alt+Espace)".encode_utf16()) {
+        for (d, s) in nid.szTip.iter_mut().zip(tr!("Lanceur (Alt+Espace)").encode_utf16()) {
             *d = s;
         }
         Shell_NotifyIconW(op, &nid);
@@ -156,11 +157,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, CMD_OUVRIR, w("Ouvrir (Alt+Espace)").as_ptr());
+        AppendMenuW(m, MF_STRING, CMD_OUVRIR, w(tr!("Ouvrir (Alt+Espace)")).as_ptr());
         let chk = if autostart_on() { MF_CHECKED } else { MF_UNCHECKED };
-        AppendMenuW(m, MF_STRING | chk, CMD_DEMARRAGE, w("Démarrer avec Windows").as_ptr());
+        AppendMenuW(m, MF_STRING | chk, CMD_DEMARRAGE, w(tr!("Démarrer avec Windows")).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(m, MF_STRING, CMD_QUITTER, w("Quitter").as_ptr());
+        AppendMenuW(m, MF_STRING, CMD_QUITTER, w(tr!("Quitter")).as_ptr());
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd); // exigé pour que le menu se ferme en cliquant ailleurs
@@ -212,10 +213,10 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
         if RegOpenKeyExW(HKEY_CURRENT_USER, w(RUN).as_ptr(), 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &mut key) != 0 {
-            return Err("clé Run inaccessible".into());
+            return Err(tr!("clé Run inaccessible").into());
         }
         let r = if on {
-            let v = run_value().ok_or("chemin de l'exe inconnu")?;
+            let v = run_value().ok_or_else(|| tr!("chemin de l'exe inconnu").to_string())?;
             if read_run().as_deref() == Some(v.as_str()) {
                 0
             } else {
@@ -227,6 +228,6 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
             if r == ERROR_FILE_NOT_FOUND { 0 } else { r }
         };
         RegCloseKey(key);
-        if r == 0 { Ok(()) } else { Err(format!("registre : erreur {r}")) }
+        if r == 0 { Ok(()) } else { Err(tr!("registre : erreur {code}", code = r)) }
     }
 }

@@ -11,7 +11,13 @@ What it finds and does:
 - **Prefixes**: `g` Google, `yt` YouTube, `gh` GitHub, `y` Tube, `v` Mémoire search, `t` add, find or check off a task (Tâches), `k <name|:port>` stop a dev server (Vigie), `ram`, `mode jeu`, `p <game>`, `bilan`, `d <project> [t|gh]` (VS Code, terminal, GitHub), `;snippet`, `:3000` (what listens on a port: open or kill), `c` (resume a Claude Code session), `!` (repeat last action).
 - **Selected text** in the foreground app (read through UI Automation, never by simulating Ctrl+C): translate, web search, format/compact JSON, compute/convert, open link or path.
 - Wrong keyboard layout tolerated (AZERTY ↔ QWERTY).
-- Headless: `Lanceur.exe --action "<query>"` runs the first result without UI (for a Stream Deck).
+- Headless: `Lanceur.exe --action "<query>"` runs the first result without UI (for a Stream Deck). Files and folders are not searched in this mode.
+
+## English and French
+
+The interface is available in English and French. It follows the Windows display language; to switch, open the bar and type `language` (`langue` in French), or set `"langue": "en"` / `"fr"` in `settings.json`. Command names work in both languages, so `--action "sleep"` and `--action "veille"` both do the same thing in the English interface.
+
+*En français :* l'interface suit la langue de Windows ; tape `langue` dans la barre pour en changer.
 
 Integrations with the author's other apps are optional: when an app is missing or too old, its entries are hidden.
 

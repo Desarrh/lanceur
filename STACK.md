@@ -1,6 +1,6 @@
 # Lanceur — stack technique (document de référence)
 
-Version 0.2.2, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail ni d'EGM.
+Version 0.3.0. Audit ponytail et revue à froid faits le 10/12.
 
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
@@ -13,7 +13,7 @@ Version 0.2.2, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail
 |---|---|
 | Langage | Rust 2024, rustc 1.99.1 MSVC |
 | UI | egui 0.37 + winit 0.30 + rendu CPU (`hdrshot-egui-backend` + `softbuffer`), boucle reprise de Bilan |
-| Socle | v0.1.6, features `ui settings crash instance update testmode` (recherche floue `socle::fuzzy`) |
+| Socle | v0.1.7 (traduction : `socle::i18n`, table `lang/en.txt`), features `ui settings crash instance update testmode` (recherche floue `socle::fuzzy`) |
 | Win32 | `windows-sys` 0.61 (raccourci, icône, registre, TCP, presse-papiers, ShellExecute) ; `windows` 0.62 (COM : Core Audio, IPolicyConfig, UI Automation) |
 | Réseau | `curl.exe` de Windows, une fois par jour, pour les taux BCE |
 
@@ -43,7 +43,8 @@ Version 0.2.2, v1 livrée vite (consigne du 24/11) : pas encore d'audit ponytail
 - Icône : barre crème avec chevron bleu sur fond bleu nuit (`assets/make_icon.py`).
 
 ## 5. Conventions
-- Réglages `%APPDATA%\Lanceur\settings.json` : `demarrage`, `appris` (usage par clé, dernier choix par requête), `snippets` (`;nom` → texte copié), `derniere` (pour `!`). Cache `%LOCALAPPDATA%\Lanceur\taux-bce.xml`.
+- Réglages `%APPDATA%\Lanceur\settings.json` : `demarrage`, `appris` (usage par clé, dernier choix par requête), `snippets` (`;nom` → texte copié), `derniere` (pour `!`), `langue` (vide = Windows). `snippets` et `langue` sont relus à chaque ouverture : on peut les éditer à la main.
+- Texte visible : toujours `tr!` (le test `anglais_complet` refuse un texte sans anglais). La clé d'apprentissage des commandes reste le nom français. Cache `%LOCALAPPDATA%\Lanceur\taux-bce.xml`.
 - Clavier : ↑↓, Entrée, Maj+Entrée (dossier), Tab (compléter), Échap (vider puis fermer). Une action risquée (veille, tuer, mode jeu, couper un serveur) demande Entrée deux fois.
 - Processus externes sans console (`CREATE_NO_WINDOW`) et avec délai ; tuer un processus : chemin de l'exe revérifié sur la poignée.
 - Mode test (§0) : ni raccourci global, ni icône, ni clé Run, ni instance unique (jamais de message à la vraie instance) ; fenêtre créée inactive, opacité 0 avant d'apparaître.
@@ -79,7 +80,7 @@ Intégrations (règle 4, masquées si absentes) :
 - La sélection est lue avant d'ouvrir la barre (35 ms max) ; une app lente répond trop tard et la sélection arrive après coup (ou pas).
 - Noms de fichiers en minuscules quand ils viennent de l'index de l'Explorateur (il les stocke repliés).
 - RAM : l'index de fichiers en coûte l'essentiel.
-- `cargo test` : 35 tests (moteur, calcul, sources, marqueurs, Win32 en lecture seule).
+- `cargo test` : 41 tests (moteur, calcul, sources, marqueurs, Win32 en lecture seule).
 
 ## 9. Pistes (à valider)
 - Apps du Store (shell:AppsFolder), Ctrl+chiffre pour choisir la n-ième ligne, aperçu de fichier par le Lecteur, historique de calculs.

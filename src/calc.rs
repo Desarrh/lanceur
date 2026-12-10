@@ -1,5 +1,6 @@
 //! Calculatrice du lanceur : expressions, conversions d'unités, devises, couleurs.
-//! Pur (std seulement) : aucun réseau, aucune E/S.
+//! Aucun réseau, aucune E/S.
+use socle::tr;
 use std::collections::HashMap;
 use std::f64::consts::{E, PI};
 
@@ -67,19 +68,29 @@ fn num(v: f64, sig: usize) -> String {
     format!("{arrondi}")
 }
 
-/// Passe au format français : virgule décimale, espace fine insécable pour les milliers.
-fn fr(s: &str) -> String {
+/// Format de la langue affichée.
+fn local(s: &str) -> String {
+    separer(s, socle::i18n::current() == "fr")
+}
+
+/// Une décimale, avec le séparateur de la langue (« 1,5 » / « 1.5 »).
+pub fn decimale(v: f64) -> String {
+    local(&format!("{v:.1}"))
+}
+
+/// Français : virgule décimale, espace fine insécable pour les milliers. Anglais : point et virgule.
+fn separer(s: &str, fr: bool) -> String {
     let (neg, s) = s.strip_prefix('-').map_or(("", s), |r| ("-", r));
     let (i, f) = s.split_once('.').map_or((s, None), |(i, f)| (i, Some(f)));
     let mut out = String::from(neg);
     for (k, c) in i.chars().enumerate() {
         if k > 0 && (i.len() - k) % 3 == 0 {
-            out.push('\u{202f}');
+            out.push(if fr { '\u{202f}' } else { ',' });
         }
         out.push(c);
     }
     if let Some(f) = f {
-        out.push(',');
+        out.push(if fr { ',' } else { '.' });
         out.push_str(f);
     }
     out
@@ -98,6 +109,19 @@ enum T {
     O(char),
 }
 
+/// Chiffres avec `,` ou `.` → valeur. La virgule est décimale, sauf en anglais devant des
+/// groupes de trois chiffres (« 1,000 » vaut mille, « 2,5 » reste deux et demi).
+fn nombre(w: &str, anglais: bool) -> Option<f64> {
+    let mut groupes = w.split('.').next()?.split(',');
+    let tete = groupes.next()?.trim_start_matches('-');
+    let milliers = anglais && w.contains(',') && (1..=3).contains(&tete.len()) && tete != "0" && groupes.all(|g| g.len() == 3);
+    w.replace(',', if milliers { "" } else { "." }).parse().ok()
+}
+
+fn anglais() -> bool {
+    socle::i18n::current() == "en"
+}
+
 fn lex(s: &str) -> Option<Vec<T>> {
     let c: Vec<char> = s.chars().collect();
     let (mut i, mut t) = (0, vec![]);
@@ -108,8 +132,8 @@ fn lex(s: &str) -> Option<Vec<T>> {
             i += 1;
         } else if nb(ch) {
             let j = (i..c.len()).find(|&j| !nb(c[j])).unwrap_or(c.len());
-            let w: String = c[i..j].iter().map(|&x| if x == ',' { '.' } else { x }).collect();
-            t.push(T::N(w.parse().ok()?));
+            let w: String = c[i..j].iter().collect();
+            t.push(T::N(nombre(&w, anglais())?));
             i = j;
         } else if ch.is_alphabetic() {
             let j = (i..c.len()).find(|&j| !c[j].is_alphabetic()).unwrap_or(c.len());
@@ -279,7 +303,7 @@ fn calc(q: &str) -> Option<Calc> {
         }
     };
     let v = fin(v)?;
-    Some(simple(format!("= {}", fr(&num(v, 10))), num(v, 10)))
+    Some(simple(format!("= {}", local(&num(v, 10))), num(v, 10)))
 }
 
 // ---------- Unités ----------
@@ -311,7 +335,7 @@ const U: &[Row] = &[
     (&["l", "litre"], 'V', 1.0, 0.0, "l"),
     (&["gal"], 'V', 3.785411784, 0.0, "gal"),
     (&["floz"], 'V', 0.0295735295625, 0.0, "fl oz"),
-    (&["tasse"], 'V', 0.25, 0.0, "tasse"),
+    (&["tasse", "cup"], 'V', 0.25, 0.0, "tasse"),
     (&["kmh", "km/h"], 'S', 1.0 / 3.6, 0.0, "km/h"),
     (&["mph"], 'S', 0.44704, 0.0, "mph"),
     (&["ms", "m/s"], 'S', 1.0, 0.0, "m/s"),
@@ -364,7 +388,7 @@ fn split_num(a: &str) -> Option<(f64, String)> {
         .char_indices()
         .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || c == ',' || (i == 0 && c == '-')))
         .map_or(a.len(), |(i, _)| i);
-    let v = a[..end].replace(',', ".").parse().ok()?;
+    let v = nombre(&a[..end], anglais())?;
     let u: String = a[end..].chars().filter(|c| !c.is_whitespace()).collect();
     (!u.is_empty()).then_some((v, u))
 }
@@ -388,7 +412,7 @@ fn conv2(a: &str, b: &str, rates: &Rates) -> Option<Calc> {
             if x.1 == y.1 {
                 let r = fin((v + x.3) * x.2 / y.2 - y.3)?;
                 return Some(simple(
-                    format!("{} {} = {} {}", fr(&num(v, 10)), x.4, fr(&num(r, 4)), y.4),
+                    format!("{} {} = {} {}", local(&num(v, 10)), tr!(x.4), local(&num(r, 4)), tr!(y.4)),
                     num(r, 4),
                 ));
             }
@@ -397,9 +421,9 @@ fn conv2(a: &str, b: &str, rates: &Rates) -> Option<Calc> {
     let (from, to) = (currency(&ua)?, currency(&ub)?);
     let (f, t) = (*rates.eur.get(&from)?, *rates.eur.get(&to)?);
     let r = fin(v / f * t)?;
-    let date = if rates.date.is_empty() { String::new() } else { format!(" (taux du {})", rates.date) };
+    let date = if rates.date.is_empty() { String::new() } else { format!(" {}", tr!("(taux du {date})", date = rates.date)) };
     let r2 = format!("{r:.2}");
-    Some(simple(format!("{} {from} = {} {to}{date}", fr(&num(v, 10)), fr(&r2)), r2))
+    Some(simple(format!("{} {from} = {} {to}{date}", local(&num(v, 10)), local(&r2)), r2))
 }
 
 /// "<nombre> <unité> en|to|in|-> <unité>", unités ou devises.
@@ -602,6 +626,15 @@ mod tests {
         let mut r = rates();
         r.date.clear();
         assert_eq!(eval("1 eur en eur", &r).unwrap().display, "1 EUR = 1,00 EUR");
+    }
+
+    #[test]
+    fn separateurs_des_deux_langues() {
+        assert_eq!(separer("-1234567.5", true), "-1\u{202f}234\u{202f}567,5");
+        assert_eq!(separer("-1234567.5", false), "-1,234,567.5");
+        assert_eq!(cp("2 cups en ml").unwrap(), "500");
+        assert_eq!((nombre("1,000", true), nombre("12,345.5", true)), (Some(1000.0), Some(12345.5)));
+        assert_eq!((nombre("2,5", true), nombre("0,125", true), nombre("1,000", false)), (Some(2.5), Some(0.125), Some(1.0)));
     }
 
     #[test]

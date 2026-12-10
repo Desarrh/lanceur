@@ -409,6 +409,7 @@ fn main() {
         socle::testmode::low_priority();
     }
     socle::crash::install(app::APP, env!("CARGO_PKG_VERSION"));
+    app::langue(""); // langue de Windows en attendant les réglages
 
     // `Lanceur.exe --action "texte"` : exécute sans interface (Stream Deck). Transmis à l'instance
     // ouverte si elle existe (son index est chaud), sinon fait ici puis quitte.
@@ -418,6 +419,7 @@ fn main() {
             return;
         }
         let mut s = app::Settings::load();
+        app::langue(&s.langue);
         let d = app::charger(false);
         let r = app::App::action_directe(&d, &mut s, &q);
         let _ = socle::settings::save(app::APP, &s);
@@ -451,6 +453,7 @@ fn main() {
         _ => {}
     }
     let settings = app::Settings::load();
+    app::langue(&settings.langue);
     // Pas depuis un build de dev : Windows relancerait `target\debug` au prochain démarrage.
     if !socle::testmode::enabled() && !cfg!(debug_assertions) {
         let _ = fond::autostart_set(settings.demarrage);

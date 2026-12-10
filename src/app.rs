@@ -4,12 +4,20 @@ use crate::moteur::{self, Action, Appris, Apps, Ico, Req, Res, Sys};
 use crate::sources::{self, Fichiers, Item};
 use egui::{Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
+use socle::tr;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 pub const APP: &str = "Lanceur";
+/// Textes anglais (la clé est le texte français).
+const EN: &str = include_str!("../lang/en.txt");
+
+/// À appeler avant tout texte affiché. `""` = langue de Windows.
+pub fn langue(choix: &str) {
+    socle::i18n::init(&[("en", EN)], choix);
+}
 pub const LARGEUR: f32 = 680.0;
 const CHAMP: f32 = 60.0;
 const LIGNE: f32 = 48.0;
@@ -47,17 +55,17 @@ fn section(r: &Res) -> &str {
         return s;
     }
     match r.ico {
-        Ico::Calc => "Calcul",
+        Ico::Calc => tr!("Calcul"),
         Ico::App | Ico::Maison => "Apps",
-        Ico::Jeu => "Jeux",
-        Ico::Dossier | Ico::Fichier => "Fichiers",
-        Ico::Code | Ico::Terminal | Ico::Git if r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) => "Projets",
-        Ico::Claude => "Sessions Claude",
+        Ico::Jeu => tr!("Jeux"),
+        Ico::Dossier | Ico::Fichier => tr!("Fichiers"),
+        Ico::Code | Ico::Terminal | Ico::Git if r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) => tr!("Projets"),
+        Ico::Claude => tr!("Sessions Claude"),
         Ico::Memoire => "Mémoire",
-        Ico::Tache => "Tâches",
+        Ico::Tache => tr!("Tâches"),
         Ico::Video => "Tube",
         Ico::Web => "Web",
-        _ => "Actions",
+        _ => tr!("Actions"),
     }
 }
 
@@ -95,13 +103,16 @@ pub struct Settings {
     pub derniere: Option<Res>,
     #[serde(default)]
     pub last_update_check: u64,
+    /// `fr`, `en`, ou vide = langue de Windows.
+    #[serde(default)]
+    pub langue: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
-        snippets.insert("exemple".into(), "Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ».".into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0 }
+        snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ».").into());
+        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new() }
     }
 }
 
@@ -213,7 +224,7 @@ impl App {
             i: 0,
             confirm: None,
             sel: None,
-            msg: socle::crash::pending(APP).map(|_| ("Le Lanceur a planté la dernière fois (crash.log dans ses paramètres)".to_string(), true)),
+            msg: socle::crash::pending_toast(APP, APP).map(|m| (m, true)),
             asyncs: HashMap::new(),
             en_cours: HashSet::new(),
             tx,
@@ -395,7 +406,7 @@ impl App {
         }
         res.sort_by_key(|r| ordre.iter().position(|s| s == section(r)));
         if self.vide() && let Some(m) = &self.maj {
-            res.insert(0, Res::new(Ico::Repeter, format!("Mettre à jour le Lanceur ({})", m.version), "Entrée : installe et relance", Action::Rien).cle("maj"));
+            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour le Lanceur ({v})", v = m.version), tr!("Entrée : installe et relance"), Action::Rien).cle("maj"));
         }
         let texte = self.texte();
         if self.q_calc.as_deref() != Some(texte.as_str()) {
@@ -554,12 +565,23 @@ impl App {
         let _ = self.saver.flush(APP, &self.s);
     }
 
+    /// Applique `s.langue`. Les détails des apps et jeux sont fabriqués au chargement : on recharge.
+    fn changer_langue(&mut self) {
+        langue(&self.s.langue);
+        self.bilan = None;
+        self.recharger();
+    }
+
     /// Les snippets se modifient à la main dans settings.json : relus avant d'écrire, sinon effacés.
     fn relire_snippets(&mut self) {
         if let Ok(b) = std::fs::read(socle::settings::path(APP))
             && let Ok(s) = serde_json::from_slice::<Settings>(&b)
         {
             self.s.snippets = s.snippets;
+            if s.langue != self.s.langue {
+                self.s.langue = s.langue;
+                self.changer_langue();
+            }
         }
     }
 
@@ -582,7 +604,7 @@ impl App {
             {
                 self.maj_en_cours = true;
                 self.flush();
-                self.msg = Some(("Mise à jour en cours…".into(), false));
+                self.msg = Some((tr!("Mise à jour en cours…").into(), false));
                 self.fond(move || Evt::Fait(UPDATER.install(&m, &|_| {}).and_then(|exe| socle::update::relaunch(&exe)).map(|_| {
                     std::process::exit(0);
                 })));
@@ -591,7 +613,7 @@ impl App {
         }
         if r.confirmer && self.confirm != Some(i) {
             self.confirm = Some(i);
-            self.msg = Some((format!("Entrée encore pour confirmer : {}", r.titre), false));
+            self.msg = Some((tr!("Entrée encore pour confirmer : {t}", t = r.titre), false));
             return;
         }
         self.confirm = None;
@@ -611,7 +633,7 @@ impl App {
                 self.fichiers_date = None;
                 self.fichiers = None;
                 self.charger_fichiers();
-                self.msg = Some(("Index rechargé en arrière-plan".into(), false));
+                self.msg = Some((tr!("Index rechargé en arrière-plan").into(), false));
                 return;
             }
             Action::Sys(Sys::Reglages) => {
@@ -623,6 +645,15 @@ impl App {
             }
             Action::Sys(Sys::Quitter) => {
                 self.quitter = true;
+                return;
+            }
+            Action::Sys(Sys::Langue(code)) => {
+                self.s.langue = code.clone();
+                self.saver.touch();
+                self.changer_langue();
+                self.q.clear();
+                self.prefixe = None;
+                self.calculer();
                 return;
             }
             _ => {}
@@ -659,14 +690,14 @@ impl App {
             let (res, reqs) = moteur::requete(q, &cx);
             let lent: Vec<Req> = reqs.into_iter().filter(|r| !matches!(r, Req::Fichiers(_))).collect();
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
-                let r = res.into_iter().find(|r| r.action != Action::Rien).ok_or_else(|| format!("rien pour « {q} »"))?;
+                let r = res.into_iter().find(|r| r.action != Action::Rien).ok_or_else(|| tr!("rien pour « {q} »", q = q))?;
                 if let Some(c) = &r.cle {
                     s.appris.noter(q, c);
                 }
                 if let Action::Remplir(t) = &r.action {
                     // « volume » complète en « vol », qui se complète en lui-même : il manque la valeur.
                     if t == q {
-                        return Err(format!("« {q} » : il manque la suite"));
+                        return Err(tr!("« {q} » : il manque la suite", q = q));
                     }
                     return App::action_directe(d, s, t);
                 }
@@ -678,7 +709,7 @@ impl App {
                 asyncs.insert(r, v);
             }
         }
-        Err(format!("rien pour « {q} »"))
+        Err(tr!("rien pour « {q} »", q = q))
     }
 
     pub fn handle_keys(&mut self) {
@@ -719,8 +750,8 @@ impl App {
             }
         }
         if tab && let Some(r) = self.res.get(self.i) {
-            // Complète avec le titre (utile pour « d proj », « p jeu »).
-            let nom = r.titre.split(" : ").next().unwrap_or(&r.titre).to_string();
+            // Complète avec le titre (utile pour « d proj », « p jeu ») ; pour un projet, son seul nom.
+            let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre).to_string();
             self.q = if self.prefixe.is_some() { format!("{nom} ") } else { nom };
             self.curseur_fin = true;
             self.calculer();
@@ -766,7 +797,7 @@ impl App {
         let mut x0 = champ.left() + 54.0;
         if let Some(pf) = self.prefixe {
             let (lib, ic) = PREFIXES.iter().find(|x| x.0 == pf).map_or(("", socle::icons::Icon::Dot), |x| (x.1, x.2));
-            let g = ui.painter().layout_no_wrap(lib.to_string(), FontId::proportional(14.0), p.on_accent);
+            let g = ui.painter().layout_no_wrap(tr!(lib).to_string(), FontId::proportional(14.0), p.on_accent);
             let rc = Rect::from_min_size(pos2(x0, champ.center().y - 14.0), vec2(g.size().x + 40.0, 28.0));
             ui.painter().rect_filled(rc, 14.0, p.accent);
             socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(rc.left() + 16.0, rc.center().y), vec2(16.0, 16.0)), ic, p.on_accent);
@@ -776,17 +807,17 @@ impl App {
         let edit_rect = Rect::from_min_max(pos2(x0, champ.top() + 14.0), pos2(champ.right() - 18.0, champ.bottom() - 14.0));
         let avant = self.q.clone();
         let aide = match self.prefixe {
-            Some("p") => "Quel jeu ?",
-            Some("d") => "Quel projet ? (ajoute « t » terminal, « gh » GitHub)",
-            Some("y") => "Rechercher dans Tube",
-            Some("v") => "Rechercher dans Mémoire",
-            Some("k") => "Quel serveur ? nom ou :port",
-            Some("c") => "Quelle session Claude ?",
-            Some("t") => "Nouvelle tâche (demain 18h #liste !) ou recherche",
-            Some("n") => "Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence",
-            Some(_) => "Rechercher sur le web",
-            None if self.sel.is_some() => "Texte sélectionné : choisis une action, ou tape…",
-            None => "Rechercher une app, un jeu, un fichier, calculer…",
+            Some("p") => tr!("Quel jeu ?"),
+            Some("d") => tr!("Quel projet ? (ajoute « t » terminal, « gh » GitHub)"),
+            Some("y") => tr!("Rechercher dans Tube"),
+            Some("v") => tr!("Rechercher dans Mémoire"),
+            Some("k") => tr!("Quel serveur ? nom ou :port"),
+            Some("c") => tr!("Quelle session Claude ?"),
+            Some("t") => tr!("Nouvelle tâche (demain 18h #liste !) ou recherche"),
+            Some("n") => tr!("Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence"),
+            Some(_) => tr!("Rechercher sur le web"),
+            None if self.sel.is_some() => tr!("Texte sélectionné : choisis une action, ou tape…"),
+            None => tr!("Rechercher une app, un jeu, un fichier, calculer…"),
         };
         let resp = ui.put(
             edit_rect,
@@ -822,7 +853,7 @@ impl App {
         if self.vide() {
             let mut x = plein.left() + 14.0;
             for (t, lib, ic) in self.puces() {
-                let g = ui.painter().layout_no_wrap(lib.to_string(), FontId::proportional(13.0), p.text);
+                let g = ui.painter().layout_no_wrap(tr!(lib).to_string(), FontId::proportional(13.0), p.text);
                 let k = ui.painter().layout_no_wrap(t.to_string(), FontId::monospace(12.0), p.muted);
                 let w = g.size().x + k.size().x + 44.0;
                 if x + w > plein.right() - 10.0 {
@@ -927,11 +958,13 @@ impl App {
                                 xr = kc.left() - 10.0;
                             };
                             if confirmer {
-                                touche("↵", " confirmer", p.del);
+                                touche("↵", &format!(" {}", tr!("confirmer")), p.del);
                             } else {
                                 touche("↵", "", p.accent);
-                                if r.alt.is_some() {
-                                    touche("Maj ↵", " dossier", p.muted);
+                                if let Some(alt) = &r.alt {
+                                    // Tâches et Pénombre : Maj+Entrée ouvre l'app, pas un dossier.
+                                    let app = matches!(alt, Action::Ouvrir { cible, .. } if cible.to_lowercase().ends_with(".exe"));
+                                    touche(&format!("{} ↵", tr!("Maj")), &format!(" {}", if app { tr!("ouvrir l'app") } else { tr!("dossier") }), p.muted);
                                 }
                             }
                         }
@@ -946,7 +979,7 @@ impl App {
         match &self.msg {
             Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 16.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, pied.width() - 32.0),
             None => {
-                let aide = if self.prefixe.is_some() { "↵ ouvrir   Maj+↵ dossier   Tab compléter   ⌫ retirer le préfixe   Échap fermer" } else { "↵ ouvrir   Maj+↵ dossier   Tab compléter   ↑↓ choisir   Échap fermer" };
+                let aide = if self.prefixe.is_some() { tr!("↵ ouvrir   Maj+↵ dossier   Tab compléter   ⌫ retirer le préfixe   Échap fermer") } else { tr!("↵ ouvrir   Maj+↵ dossier   Tab compléter   ↑↓ choisir   Échap fermer") };
                 socle::ui::paint_text_left(ui, pied, pied.left() + 16.0, aide, FontId::proportional(11.5), p.muted, pied.width() - 32.0);
             }
         }
@@ -983,7 +1016,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0 };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)
@@ -1020,6 +1053,20 @@ fn icone(i: Ico) -> socle::icons::Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anglais_complet() {
+        socle::i18n::check(EN).unwrap();
+        let manque = socle::i18n::missing(std::path::Path::new("src"), EN);
+        assert!(manque.is_empty(), "textes sans anglais : {manque:#?}");
+        // Textes passés par une variable : invisibles pour `missing`.
+        let variables = PREFIXES.iter().map(|p| p.1).chain(["Snippets", "Jour", "Soir", "Nuit", "Grotte", "o", "Ko", "Mo", "Go", "To", "j", "sem", "an", "tasse"]);
+        // Identiques dans les deux langues : pas besoin d'une ligne.
+        let pareils = ["Tube", "Mémoire", "Pénombre", "Vigie", "Claude", "Google", "YouTube", "GitHub", "Snippets"];
+        for k in variables.filter(|k| !pareils.contains(k)) {
+            assert!(EN.lines().any(|l| l.starts_with(&format!("{k} = "))), "sans anglais : {k}");
+        }
+    }
 
     #[test]
     fn action_incomplete_ne_boucle_pas() {

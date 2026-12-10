@@ -1,0 +1,238 @@
+@nom = English
+# Lanceur. La clé est le texte français ; l'anglais est écrit à la main (US, sentence case).
+
+# Commandes
+Verrouiller = Lock
+Windows · verrouiller la session = Windows · lock your PC
+Veille = Sleep
+Windows · mettre en veille = Windows · put your PC to sleep
+Vider la corbeille = Empty Recycle Bin
+Windows · Windows demandera confirmation = Windows · you'll be asked to confirm
+Corbeille = Recycle Bin
+Windows · ouvrir = Windows · open
+Muet = Mute
+Son · couper ou remettre = Sound · mute or unmute
+Volume = Volume
+Son · tape « vol 30 » = Sound · type "vol 30"
+Sortie audio = Audio output
+Son · changer de périphérique = Sound · switch to another device
+sortie = output
+Paramètres du Lanceur = Lanceur settings
+Ouvre settings.json (snippets, réglages) = Opens settings.json (snippets and options)
+Recharger l'index du Lanceur = Rebuild Lanceur index
+Relit apps, jeux et fichiers = Rescans apps, games, and files
+Quitter le Lanceur = Quit Lanceur
+Ferme l'app (Alt+Espace ne marchera plus) = Closes the app (Alt+Space will stop working)
+Lanceur · changer de langue = Lanceur · change the language
+Mode jeu = Game mode
+Vigie · endort les apps lourdes, plan performances = Vigie · suspends heavy apps, high-performance power plan
+Fin du mode jeu = Leave game mode
+Vigie · réveille les apps, rétablit le plan = Vigie · wakes your apps, restores the power plan
+Mémoire utilisée = Memory in use
+Résumé de la semaine = Your week at a glance
+
+# Texte sélectionné
+Ouvrir le lien = Open link
+Ouvrir le chemin = Open path
+Sélection « {s} » · Entrée copie = Selection "{s}" · Enter to copy
+JSON : formater et copier = JSON: format and copy
+JSON : compacter et copier = JSON: minify and copy
+Traduire en français = Translate into French
+Traduire en anglais = Translate into English
+Chercher sur le web = Search the web
+
+# Sections
+Texte sélectionné = Selected text
+Dernière action = Last action
+! · refaire = ! · again
+Récents et fréquents = Recent and frequent
+Calcul = Calculator
+Jeux = Games
+Fichiers = Files
+Projets = Projects
+Sessions Claude = Claude sessions
+Tâches = Tasks
+Actions = Actions
+Nouvelle tâche = New task
+Ma journée = My Day
+Tâches trouvées = Matching tasks
+
+# Préfixes et recherche web
+{nom} : tape ta recherche = {nom}: type your search
+{nom} : {q} = {nom}: {q}
+Recherche web = Web search
+Tube : tape ta recherche = Tube: type your search
+Tube : {q} = Tube: {q}
+Recherche dans Tube = Search in Tube
+Mémoire : tape ce que tu cherches = Mémoire: what are you looking for?
+Presse-papiers et captures = Clipboard history and screenshots
+Mémoire : recherche… = Mémoire: searching…
+Mémoire ne répond pas = Mémoire isn't responding
+Mémoire : rien pour « {q} » = Mémoire: nothing for "{q}"
+Capture = Screenshot
+Copie = Copied text
+{genre} · {age} · Entrée recopie = {genre} · {age} · Enter to copy again
+Mémoire n'a pas copié cet élément (protégé ou disparu) = Mémoire couldn't copy this item (it's protected or gone)
+
+# Calcul, volume, snippets
+Volume à {n} % = Set volume to {n}%
+Son = Sound
+Bilan : calcul… = Bilan: crunching the numbers…
+Aucun snippet = No snippets yet
+Ajoute-les dans « snippets » des paramètres = Add them under "snippets" in settings
+Entrée copie le résultat = Enter to copy the result
+(taux du {date}) = (rate as of {date})
+exemple = example
+Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ». = Text copied by ;example. Edit the list in "Lanceur settings".
+
+# Unités
+o = B
+Ko = KB
+Mo = MB
+Go = GB
+To = TB
+j = d
+sem = wk
+an = yr
+tasse = cup
+{v} Go = {v} GB
+{v} Mo = {v} MB
+
+# Ports et serveurs
+Rien n'écoute sur le port {p} = Nothing is listening on port {p}
+Ouvrir http://localhost:{p} = Open http://localhost:{p}
+Navigateur = Browser
+Processus protégé : impossible à tuer d'ici = Protected process: can't be ended from here
+Tuer {nom} (pid {pid}) = End {nom} (PID {pid})
+Vigie : lecture des serveurs… = Vigie: looking for servers…
+Aucun serveur de dev trouvé = No dev servers found
+d'après Vigie = according to Vigie
+Vigie absente : tape « k :port » = Vigie isn't installed: type "k :port"
+Couper {nom} = Stop {nom}
+RAM : {u} / {t} Go ({p} %) = RAM: {u} / {t} GB ({p}%)
+{v} Go libres · Entrée copie = {v} GB free · Enter to copy
+{n} serveur de dev ouvert|{n} serveurs de dev ouverts = {n} dev server running|{n} dev servers running
+Entrée : les voir (k) = Enter to see them (k)
+Ouvrir Vigie = Open Vigie
+Gestionnaire de tâches = Task manager
+
+# Tâches
+Ajouter : {t} = Add: {t}
+Ma journée est vide = Nothing in My Day
+Tape « t » puis ta tâche pour l'ajouter = Type "t", then your task, to add it
+★ important = ★ important
+Entrée coche = Enter to complete
+{infos} · Entrée coche = {infos} · Enter to complete
+Tâche ajoutée = Task added
+Tâche cochée = Task completed
+
+# Pénombre
+Jour = Day
+Soir = Evening
+Nuit = Night
+Grotte = Cave
+Urgence = Panic reset
+Pause 1 min = Pause for 1 min
+Encore 15 min = 15 more minutes
+Noir pur = Pure black
+Écran normal = Normal screen
+Chaud, rétroéclairage au minimum = Warm colors, backlight at minimum
+Sombre et rouge = Dark and red
+Presque noir, zéro bleu = Almost black, no blue light
+Tout remettre à la normale = Restores everything to normal
+Couleurs normales une minute = Normal colors for one minute
+Retarde la bascule automatique = Delays the scheduled change
+Éteint l'écran = Turns the screen off
+Luminosité {d} = Brightness {d}
+Luminosité {n} % = Brightness {n}%
+Réglage perso = Custom
+luminosité {n} % = brightness {n}%
+prochaine bascule {h} = next change {h}
+Pénombre : {n} = Pénombre: {n}
+
+# Bilan
+Bilan · Entrée copie = Bilan · Enter to copy
+Ouvrir Bilan = Open Bilan
+La semaine en détail = Your week in detail
+
+# Projets
+{n} : terminal = {n}: terminal
+{n} : GitHub = {n}: GitHub
+{n} : pas de dépôt GitHub = {n}: no GitHub repository
+remote « origin » absent = No "origin" remote
+{n} : VS Code = {n}: VS Code
+{n} : dossier = {n}: folder
+{chemin} (VS Code introuvable) = {chemin} (VS Code not found)
+Aucun projet « {nom} » = No project matches "{nom}"
+
+# Apps et jeux
+App maison = Homemade app
+App maison · jeux = Homemade app · games
+Jeu · {source} = Game · {source}
+
+# Son
+Sortie actuelle = Current output
+Entrée : en faire la sortie par défaut = Enter to make it the default output
+Sorties audio illisibles = Couldn't read audio outputs
+Son coupé = Sound muted
+Son remis = Sound unmuted
+Sortie audio changée = Audio output changed
+
+# La barre
+Quel jeu ? = Which game?
+Quel projet ? (ajoute « t » terminal, « gh » GitHub) = Which project? (add "t" for terminal, "gh" for GitHub)
+Rechercher dans Tube = Search Tube
+Rechercher dans Mémoire = Search Mémoire
+Quel serveur ? nom ou :port = Which server? Name or :port
+Quelle session Claude ? = Which Claude session?
+Nouvelle tâche (demain 18h #liste !) ou recherche = New task (#list, ! for important) or search
+Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence = Pénombre: night, evening, day, cave, 20 (%), +5, panic
+Rechercher sur le web = Search the web
+Texte sélectionné : choisis une action, ou tape… = Text selected: pick an action, or type…
+Rechercher une app, un jeu, un fichier, calculer… = Search apps, games, and files, or calculate…
+confirmer = confirm
+dossier = folder
+ouvrir l'app = open app
+Maj = Shift
+↵ ouvrir   Maj+↵ dossier   Tab compléter   ⌫ retirer le préfixe   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ⌫ remove prefix   Esc close
+↵ ouvrir   Maj+↵ dossier   Tab compléter   ↑↓ choisir   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ↑↓ select   Esc close
+Mettre à jour le Lanceur ({v}) = Update Lanceur ({v})
+Entrée : installe et relance = Enter to install and restart
+Mise à jour en cours… = Updating…
+Entrée encore pour confirmer : {t} = Press Enter again to confirm: {t}
+Index rechargé en arrière-plan = Rebuilding the index in the background
+rien pour « {q} » = nothing found for "{q}"
+« {q} » : il manque la suite = "{q}" needs something after it
+Fait = Done
+échec (code {code}) = failed (code {code})
+Processus {pid} arrêté = Process {pid} ended
+
+# Zone de notification et démarrage
+Lanceur (Alt+Espace) = Lanceur (Alt+Space)
+Ouvrir (Alt+Espace) = Open (Alt+Space)
+Démarrer avec Windows = Start with Windows
+Quitter = Quit
+fenêtre de fond impossible = couldn't create the background window
+Alt+Espace est déjà pris par une autre app = Another app is already using Alt+Space
+clé Run inaccessible = couldn't open the Run registry key
+chemin de l'exe inconnu = couldn't find the path to the .exe
+registre : erreur {code} = registry error {code}
+
+# Erreurs système
+Impossible d'ouvrir le processus {pid} (droits insuffisants ou déjà terminé). = Couldn't open process {pid} (not enough permissions, or it already exited).
+Le processus {pid} n'est plus {avant} (c'est maintenant {apres}) : arrêt refusé. = Process {pid} is no longer {avant} (it's now {apres}), so it wasn't ended.
+Chemin du processus {pid} illisible : arrêt refusé. = Couldn't read the path of process {pid}, so it wasn't ended.
+Échec de l'arrêt du processus {pid} (erreur {code}). = Couldn't end process {pid} (error {code}).
+Impossible de verrouiller la session (erreur {code}). = Couldn't lock your PC (error {code}).
+Impossible de mettre en veille (erreur {code}). = Couldn't put your PC to sleep (error {code}).
+Impossible de vider la corbeille (HRESULT {code}). = Couldn't empty the Recycle Bin (HRESULT {code}).
+Impossible d'ouvrir « {cible} » (erreur {code}). = Couldn't open "{cible}" (error {code}).
+Impossible d'ouvrir l'Explorateur sur « {chemin} » : {e}. = Couldn't show "{chemin}" in File Explorer: {e}.
+Impossible de lancer {exe} : {e}. = Couldn't start {exe}: {e}.
+Sortie standard indisponible. = Couldn't read the program's output.
+Délai dépassé ({ms} ms) pour {exe}. = {exe} took too long to respond ({ms} ms).
+Attente de {exe} impossible : {e}. = Lost track of {exe}: {e}.
+Presse-papiers occupé par un autre programme. = Another program is using the clipboard.
+Mémoire insuffisante pour le presse-papiers. = Not enough memory to copy to the clipboard.
+Verrouillage mémoire impossible. = Couldn't lock memory for the clipboard.
+Écriture dans le presse-papiers impossible (erreur {code}). = Couldn't write to the clipboard (error {code}).

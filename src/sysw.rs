@@ -1,4 +1,5 @@
 //! sysw : petits appels système Win32 pour Lanceur.
+use socle::tr;
 use std::ffi::{OsStr, c_void};
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
@@ -120,31 +121,31 @@ fn same_path(a: &Path, b: &Path) -> bool {
 pub fn kill(pid: u32, expected: &Path) -> Result<(), String> {
     let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
-        return Err(format!("Impossible d'ouvrir le processus {pid} (droits insuffisants ou déjà terminé)."));
+        return Err(tr!("Impossible d'ouvrir le processus {pid} (droits insuffisants ou déjà terminé).", pid = pid));
     }
     let h = Handle(h);
     // Vérification faite sur la même poignée : pas de course avec une réutilisation du pid.
     match exe_of_handle(h.0) {
         Some(e) if same_path(&e, expected) => {}
-        Some(e) => return Err(format!("Le processus {pid} n'est plus {} (c'est maintenant {}) : arrêt refusé.", expected.display(), e.display())),
-        None => return Err(format!("Chemin du processus {pid} illisible : arrêt refusé.")),
+        Some(e) => return Err(tr!("Le processus {pid} n'est plus {avant} (c'est maintenant {apres}) : arrêt refusé.", pid = pid, avant = expected.display(), apres = e.display())),
+        None => return Err(tr!("Chemin du processus {pid} illisible : arrêt refusé.", pid = pid)),
     }
     if unsafe { TerminateProcess(h.0, 1) } == 0 {
-        return Err(format!("Échec de l'arrêt du processus {pid} (erreur {}).", unsafe { GetLastError() }));
+        return Err(tr!("Échec de l'arrêt du processus {pid} (erreur {code}).", pid = pid, code = unsafe { GetLastError() }));
     }
     Ok(())
 }
 
 pub fn lock() -> Result<(), String> {
     if unsafe { LockWorkStation() } == 0 {
-        return Err(format!("Impossible de verrouiller la session (erreur {}).", unsafe { GetLastError() }));
+        return Err(tr!("Impossible de verrouiller la session (erreur {code}).", code = unsafe { GetLastError() }));
     }
     Ok(())
 }
 
 pub fn sleep() -> Result<(), String> {
     if !unsafe { SetSuspendState(false, false, false) } {
-        return Err(format!("Impossible de mettre en veille (erreur {}).", unsafe { GetLastError() }));
+        return Err(tr!("Impossible de mettre en veille (erreur {code}).", code = unsafe { GetLastError() }));
     }
     Ok(())
 }
@@ -153,7 +154,7 @@ pub fn sleep() -> Result<(), String> {
 pub fn empty_recycle_bin() -> Result<(), String> {
     let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOSOUND) };
     if hr < 0 {
-        return Err(format!("Impossible de vider la corbeille (HRESULT 0x{:08X}).", hr as u32));
+        return Err(tr!("Impossible de vider la corbeille (HRESULT {code}).", code = format!("0x{:08X}", hr as u32)));
     }
     Ok(())
 }
@@ -183,7 +184,7 @@ pub fn open(target: &str, args: Option<&str>, cwd: Option<&Path>) -> Result<(), 
     // Le shell préfère un thread COM initialisé ; un échec (déjà initialisé autrement) est sans gravité.
     unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(format!("Impossible d'ouvrir « {target} » (erreur {}).", unsafe { GetLastError() }));
+        return Err(tr!("Impossible d'ouvrir « {cible} » (erreur {code}).", cible = target, code = unsafe { GetLastError() }));
     }
     Ok(())
 }
@@ -196,7 +197,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Impossible d'ouvrir l'Explorateur sur « {} » : {e}.", path.display()))
+        .map_err(|e| tr!("Impossible d'ouvrir l'Explorateur sur « {chemin} » : {e}.", chemin = path.display(), e = e))
 }
 
 /// Lance un exe sans console, récupère stdout avec un délai maximal (l'enfant est tué à l'expiration).
@@ -208,8 +209,8 @@ pub fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Impossible de lancer {} : {e}.", exe.display()))?;
-    let mut out = child.stdout.take().ok_or("Sortie standard indisponible.")?;
+        .map_err(|e| tr!("Impossible de lancer {exe} : {e}.", exe = exe.display(), e = e))?;
+    let mut out = child.stdout.take().ok_or_else(|| tr!("Sortie standard indisponible.").to_string())?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut b = Vec::new();
@@ -223,10 +224,10 @@ pub fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
             Ok(None) if start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Délai dépassé ({} ms) pour {}.", timeout.as_millis(), exe.display()));
+                return Err(tr!("Délai dépassé ({ms} ms) pour {exe}.", ms = timeout.as_millis(), exe = exe.display()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("Attente de {} impossible : {e}.", exe.display())),
+            Err(e) => return Err(tr!("Attente de {exe} impossible : {e}.", exe = exe.display(), e = e)),
         }
     };
     // Court délai : un petit-enfant pourrait garder le tube ouvert.
@@ -246,7 +247,7 @@ pub fn set_clipboard(text: &str) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(30));
     }
     if !ouvert {
-        return Err("Presse-papiers occupé par un autre programme.".into());
+        return Err(tr!("Presse-papiers occupé par un autre programme.").into());
     }
     let w = wide(OsStr::new(text));
     let bytes = w.len() * 2;
@@ -254,19 +255,19 @@ pub fn set_clipboard(text: &str) -> Result<(), String> {
         EmptyClipboard();
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if h.is_null() {
-            Err("Mémoire insuffisante pour le presse-papiers.".to_string())
+            Err(tr!("Mémoire insuffisante pour le presse-papiers.").to_string())
         } else {
             let p = GlobalLock(h) as *mut u16;
             if p.is_null() {
                 GlobalFree(h);
-                Err("Verrouillage mémoire impossible.".to_string())
+                Err(tr!("Verrouillage mémoire impossible.").to_string())
             } else {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 GlobalUnlock(h);
                 // En cas de succès, le système possède la mémoire ; sinon on la libère.
                 if SetClipboardData(CF_UNICODETEXT, h).is_null() {
                     GlobalFree(h);
-                    Err(format!("Écriture dans le presse-papiers impossible (erreur {}).", GetLastError()))
+                    Err(tr!("Écriture dans le presse-papiers impossible (erreur {code}).", code = GetLastError()))
                 } else {
                     Ok(())
                 }

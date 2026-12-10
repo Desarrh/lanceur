@@ -2,6 +2,7 @@
 //! demandés par le moteur (`Req`) et exécution des actions. Tout tourne sur des threads de fond.
 use crate::moteur::{Action, Apps, Ico, Req, Res, Sys};
 use crate::sysw;
+use socle::tr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -98,7 +99,7 @@ fn ligne(s: &str) -> String {
 }
 
 fn mo(v: f64) -> String {
-    if v >= 1024.0 { format!("{:.1} Go", v / 1024.0).replace('.', ",") } else { format!("{v:.0} Mo") }
+    if v >= 1024.0 { tr!("{v} Go", v = crate::calc::decimale(v / 1024.0)) } else { tr!("{v} Mo", v = format!("{v:.0}")) }
 }
 
 pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
@@ -119,7 +120,7 @@ pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
 fn memoire(q: &str, apps: &Apps) -> Vec<Res> {
     let Some(exe) = &apps.memoire else { return vec![] };
     let Ok((0, out)) = sysw::run_capture(exe, &["--chercher", q, "--json", "--max", "20"], Duration::from_millis(1500)) else {
-        return vec![Res::new(Ico::Memoire, "Mémoire ne répond pas", "", Action::Rien)];
+        return vec![Res::new(Ico::Memoire, tr!("Mémoire ne répond pas"), "", Action::Rien)];
     };
     let Ok(j) = serde_json::from_str::<serde_json::Value>(ligne(&out).as_str()) else { return vec![] };
     let mut v: Vec<Res> = j
@@ -133,14 +134,14 @@ fn memoire(q: &str, apps: &Apps) -> Vec<Res> {
                     let image = x.get("type").and_then(|s| s.as_str()) == Some("image");
                     let quand = x.get("quand").and_then(|s| s.as_u64()).unwrap_or(0);
                     let age = crate::moteur::maintenant().saturating_sub(quand) as f32;
-                    let sous = format!("{} · {} · Entrée recopie", if image { "Capture" } else { "Copie" }, socle::ui::ago(age));
+                    let sous = tr!("{genre} · {age} · Entrée recopie", genre = if image { tr!("Capture") } else { tr!("Copie") }, age = socle::ui::ago(age));
                     Some(Res::new(Ico::Memoire, apercu, sous, Action::Sortie { exe: exe.to_string_lossy().into_owned(), args: vec!["--copier".into(), id] }))
                 })
                 .collect()
         })
         .unwrap_or_default();
     if v.is_empty() {
-        v.push(Res::new(Ico::Memoire, format!("Mémoire : rien pour « {q} »"), "", Action::Rien));
+        v.push(Res::new(Ico::Memoire, tr!("Mémoire : rien pour « {q} »", q = q), "", Action::Rien));
     }
     v
 }
@@ -169,7 +170,7 @@ fn vigie_dev(apps: &Apps) -> Option<Vec<Res>> {
                 if !s("projet").is_empty() {
                     sous += &format!(" · {}", s("projet"));
                 }
-                let titre = format!("Couper {}", s("label"));
+                let titre = tr!("Couper {nom}", nom = s("label"));
                 Some(Res::new(Ico::Tuer, titre, sous, Action::Sortie { exe: e.clone(), args: vec!["--couper-dev".into(), "--seulement".into(), cle] }).confirmer())
             })
             .collect(),
@@ -182,18 +183,18 @@ fn ram(apps: &Apps) -> Vec<Res> {
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
-        let go = |b: u64| format!("{:.1}", b as f64 / 1_073_741_824.0).replace('.', ",");
+        let go = |b: u64| crate::calc::decimale(b as f64 / 1_073_741_824.0);
         let used = m.ullTotalPhys - m.ullAvailPhys;
-        let titre = format!("RAM : {} / {} Go ({} %)", go(used), go(m.ullTotalPhys), m.dwMemoryLoad);
-        v.push(Res::new(Ico::Jauge, titre.clone(), format!("{} Go libres · Entrée copie", go(m.ullAvailPhys)), Action::Copier(titre)));
+        let titre = tr!("RAM : {u} / {t} Go ({p} %)", u = go(used), t = go(m.ullTotalPhys), p = m.dwMemoryLoad);
+        v.push(Res::new(Ico::Jauge, titre.clone(), tr!("{v} Go libres · Entrée copie", v = go(m.ullAvailPhys)), Action::Copier(titre)));
     }
     if apps.vigie_dev && let Some(dev) = vigie_dev(apps) {
         if !dev.is_empty() {
-            v.push(Res::new(Ico::Tuer, format!("{} serveur(s) de dev ouverts", dev.len()), "Entrée : les voir (k)", Action::Remplir("k ".into())));
+            v.push(Res::new(Ico::Tuer, tr!("{n} serveur de dev ouvert|{n} serveurs de dev ouverts", n = dev.len()), tr!("Entrée : les voir (k)"), Action::Remplir("k ".into())));
         }
     }
     if let Some(vg) = &apps.vigie {
-        v.push(Res::new(Ico::Jauge, "Ouvrir Vigie", "Gestionnaire de tâches", Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
+        v.push(Res::new(Ico::Jauge, tr!("Ouvrir Vigie"), tr!("Gestionnaire de tâches"), Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
     }
     v
 }
@@ -206,18 +207,18 @@ fn penombre_etat(apps: &Apps) -> Vec<Res> {
     if j.get("lance").and_then(|x| x.as_bool()) == Some(false) {
         return vec![];
     }
-    let niveau = j.get("niveau").and_then(|x| x.as_str()).unwrap_or("Réglage perso");
+    let niveau = tr!(j.get("niveau").and_then(|x| x.as_str()).unwrap_or(tr!("Réglage perso")));
     let mut sous = vec![];
     if let Some(l) = j.get("luminosite").and_then(|x| x.as_f64()) {
-        sous.push(format!("luminosité {l:.0} %"));
+        sous.push(tr!("luminosité {n} %", n = format!("{l:.0}")));
     }
     if let Some(t) = j.get("teinte").and_then(|x| x.as_str()) {
         sous.push(t.to_lowercase());
     }
     if let Some(p) = j.get("prochaine").and_then(|x| x.as_str()) {
-        sous.push(format!("prochaine bascule {p}"));
+        sous.push(tr!("prochaine bascule {h}", h = p));
     }
-    let mut r = Res::new(Ico::Jauge, format!("Pénombre : {niveau}"), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
+    let mut r = Res::new(Ico::Jauge, tr!("Pénombre : {n}", n = niveau), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
     r.section = Some("Pénombre".into());
     vec![r]
 }
@@ -230,9 +231,9 @@ fn bilan(apps: &Apps) -> Vec<Res> {
     };
     let mut v = vec![];
     if !l.is_empty() {
-        v.push(Res::new(Ico::Jauge, l.clone(), "Bilan · Entrée copie", Action::Copier(l)));
+        v.push(Res::new(Ico::Jauge, l.clone(), tr!("Bilan · Entrée copie"), Action::Copier(l)));
     }
-    v.push(Res::new(Ico::Jauge, "Ouvrir Bilan", "La semaine en détail", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
+    v.push(Res::new(Ico::Jauge, tr!("Ouvrir Bilan"), tr!("La semaine en détail"), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
     v
 }
 
@@ -246,7 +247,7 @@ fn infos_tache(j: &serde_json::Value) -> String {
         v.push(e.to_string());
     }
     if j.get("important").and_then(|x| x.as_bool()) == Some(true) {
-        v.push("★ important".into());
+        v.push(tr!("★ important").into());
     }
     if let Some(n) = j.get("compteur").and_then(|x| x.as_u64()) {
         v.push(format!("×{n}"));
@@ -260,7 +261,7 @@ fn taches_comprendre(t: &str, apps: &Apps) -> Vec<Res> {
     let Ok(j) = serde_json::from_str::<serde_json::Value>(&ligne(&out)) else { return vec![] };
     let titre = j.get("titre").and_then(|x| x.as_str()).unwrap_or(t).to_string();
     let infos = infos_tache(&j);
-    vec![Res::new(Ico::Tache, titre, if infos.is_empty() { "Ma journée".into() } else { infos }, Action::Rien)]
+    vec![Res::new(Ico::Tache, titre, if infos.is_empty() { tr!("Ma journée").into() } else { infos }, Action::Rien)]
 }
 
 fn taches_lister(q: Option<&str>, apps: &Apps) -> Vec<Res> {
@@ -283,9 +284,9 @@ fn taches_lister(q: Option<&str>, apps: &Apps) -> Vec<Res> {
                     };
                     let titre = t.get("titre")?.as_str()?.to_string();
                     let infos = infos_tache(t);
-                    let mut r = Res::new(Ico::Tache, titre, if infos.is_empty() { "Entrée coche".to_string() } else { format!("{infos} · Entrée coche") }, Action::Sortie { exe: e.clone(), args: vec!["--cocher".into(), id] });
+                    let mut r = Res::new(Ico::Tache, titre, if infos.is_empty() { tr!("Entrée coche").to_string() } else { tr!("{infos} · Entrée coche", infos = infos) }, Action::Sortie { exe: e.clone(), args: vec!["--cocher".into(), id] });
                     r.alt = Some(Action::Ouvrir { cible: e.clone(), args: None, dossier: None });
-                    r.section = Some(if q.is_some() { "Tâches trouvées" } else { "Ma journée" }.into());
+                    r.section = Some(if q.is_some() { tr!("Tâches trouvées") } else { tr!("Ma journée") }.into());
                     Some(r)
                 })
                 .collect()
@@ -298,11 +299,11 @@ fn sorties() -> Vec<Res> {
         Ok(d) => d
             .into_iter()
             .map(|d| {
-                let sous = if d.default { "Sortie actuelle" } else { "Entrée : en faire la sortie par défaut" };
+                let sous = if d.default { tr!("Sortie actuelle") } else { tr!("Entrée : en faire la sortie par défaut") };
                 Res::new(Ico::Son, d.name, sous, if d.default { Action::Rien } else { Action::Sys(Sys::Sortie(d.id)) })
             })
             .collect(),
-        Err(e) => vec![Res::new(Ico::Son, "Sorties audio illisibles", e, Action::Rien)],
+        Err(e) => vec![Res::new(Ico::Son, tr!("Sorties audio illisibles"), e, Action::Rien)],
     }
 }
 
@@ -377,33 +378,33 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
     match a {
         Action::Ouvrir { cible, args, dossier } => sysw::open(cible, args.as_deref(), dossier.as_deref().map(Path::new)).map(|_| None),
         Action::Reveler(p) => sysw::reveal(Path::new(p)).map(|_| None),
-        Action::Copier(t) => sysw::set_clipboard(t).map(|_| Some("Copié dans le presse-papiers".into())),
+        Action::Copier(t) => sysw::set_clipboard(t).map(|_| Some(tr!("Copié dans le presse-papiers").into())),
         Action::Sortie { exe, args } => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             let (code, out) = sysw::run_capture(Path::new(exe), &a, Duration::from_secs(15))?;
             let l = ligne(&out);
             if code != 0 && args.first().map(String::as_str) == Some("--copier") {
-                return Err("Mémoire n'a pas copié cet élément (protégé ou disparu)".into());
+                return Err(tr!("Mémoire n'a pas copié cet élément (protégé ou disparu)").into());
             }
             if code != 0 {
-                return Err(if l.is_empty() { format!("échec (code {code})") } else { l });
+                return Err(if l.is_empty() { tr!("échec (code {code})", code = code) } else { l });
             }
             match args.first().map(String::as_str) {
-                Some("--ajouter") => return Ok(Some("Tâche ajoutée".into())),
-                Some("--cocher") => return Ok(Some("Tâche cochée".into())),
+                Some("--ajouter") => return Ok(Some(tr!("Tâche ajoutée").into())),
+                Some("--cocher") => return Ok(Some(tr!("Tâche cochée").into())),
                 _ => {}
             }
-            Ok(Some(if l.is_empty() { "Fait".into() } else { l }))
+            Ok(Some(if l.is_empty() { tr!("Fait").into() } else { l }))
         }
-        Action::Tuer { pid, exe } => sysw::kill(*pid, Path::new(exe)).map(|_| Some(format!("Processus {pid} arrêté"))),
+        Action::Tuer { pid, exe } => sysw::kill(*pid, Path::new(exe)).map(|_| Some(tr!("Processus {pid} arrêté", pid = pid))),
         Action::Sys(s) => match s {
             Sys::Verrouiller => sysw::lock().map(|_| None),
             Sys::Veille => sysw::sleep().map(|_| None),
             Sys::ViderCorbeille => sysw::empty_recycle_bin().map(|_| None),
-            Sys::Volume(v) => crate::audio::set_volume(*v).map(|_| Some(format!("Volume à {:.0} %", v * 100.0))),
-            Sys::Muet => crate::audio::toggle_mute().map(|m| Some(if m { "Son coupé".into() } else { "Son remis".into() })),
-            Sys::Sortie(id) => crate::audio::set_default_output(id).map(|_| Some("Sortie audio changée".into())),
-            Sys::Recharger | Sys::Reglages | Sys::Quitter => Ok(None), // faits par l'app
+            Sys::Volume(v) => crate::audio::set_volume(*v).map(|_| Some(tr!("Volume à {n} %", n = format!("{:.0}", v * 100.0)))),
+            Sys::Muet => crate::audio::toggle_mute().map(|m| Some(if m { tr!("Son coupé").into() } else { tr!("Son remis").into() })),
+            Sys::Sortie(id) => crate::audio::set_default_output(id).map(|_| Some(tr!("Sortie audio changée").into())),
+            Sys::Recharger | Sys::Reglages | Sys::Quitter | Sys::Langue(_) => Ok(None), // faits par l'app
         },
         Action::Remplir(_) | Action::Rien => Ok(None),
     }

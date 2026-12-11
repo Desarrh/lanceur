@@ -404,7 +404,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
             Sys::Volume(v) => crate::audio::set_volume(*v).map(|_| Some(tr!("Volume à {n} %", n = format!("{:.0}", v * 100.0)))),
             Sys::Muet => crate::audio::toggle_mute().map(|m| Some(if m { tr!("Son coupé").into() } else { tr!("Son remis").into() })),
             Sys::Sortie(id) => crate::audio::set_default_output(id).map(|_| Some(tr!("Sortie audio changée").into())),
-            Sys::Recharger | Sys::Reglages | Sys::Quitter | Sys::Langue(_) => Ok(None), // faits par l'app
+            Sys::Recharger | Sys::Reglages | Sys::Quitter | Sys::Langue(_) | Sys::Accueil | Sys::Apparence(_) => Ok(None), // faits par l'app
         },
         Action::Remplir(_) | Action::Rien => Ok(None),
     }

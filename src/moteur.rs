@@ -46,6 +46,10 @@ pub enum Sys {
     Quitter,
     /// Code de langue (`fr`, `en`).
     Langue(String),
+    /// Accueil plein écran.
+    Accueil,
+    /// Commande d'apparence du socle (`apparence.*`).
+    Apparence(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,7 +204,7 @@ pub struct Ctx<'a> {
 }
 
 /// Commandes intégrées. La clé d'apprentissage reste en français : elle survit au changement de langue.
-fn commandes(apps: &Apps) -> Vec<Res> {
+pub fn commandes(apps: &Apps) -> Vec<Res> {
     let ouvrir = |c: &str| Action::Ouvrir { cible: c.into(), args: None, dossier: None };
     let mut v = vec![
         Res::new(Ico::Commande, tr!("Verrouiller"), tr!("Windows · verrouiller la session"), Action::Sys(Sys::Verrouiller)).cle("cmd:Verrouiller"),
@@ -210,6 +214,7 @@ fn commandes(apps: &Apps) -> Vec<Res> {
         Res::new(Ico::Son, tr!("Muet"), tr!("Son · couper ou remettre"), Action::Sys(Sys::Muet)).cle("cmd:Muet"),
         Res::new(Ico::Son, tr!("Volume"), tr!("Son · tape « vol 30 »"), Action::Remplir("vol ".into())).cle("cmd:Volume"),
         Res::new(Ico::Son, tr!("Sortie audio"), tr!("Son · changer de périphérique"), Action::Remplir(format!("{} ", tr!("sortie")))).cle("cmd:Sortie audio"),
+        Res::new(Ico::Commande, tr!("Accueil du Lanceur"), tr!("Plein écran : reprendre, fréquents, projets · Alt+Espace deux fois"), Action::Sys(Sys::Accueil)).cle("cmd:Accueil du Lanceur"),
         Res::new(Ico::Commande, tr!("Paramètres du Lanceur"), tr!("Ouvre settings.json (snippets, réglages)"), Action::Sys(Sys::Reglages)).cle("cmd:Paramètres du Lanceur"),
         Res::new(Ico::Commande, tr!("Recharger l'index du Lanceur"), tr!("Relit apps, jeux et fichiers"), Action::Sys(Sys::Recharger)).cle("cmd:Recharger l'index du Lanceur"),
         Res::new(Ico::Commande, tr!("Quitter le Lanceur"), tr!("Ferme l'app (Alt+Espace ne marchera plus)"), Action::Sys(Sys::Quitter)).cle("cmd:Quitter le Lanceur"),
@@ -273,7 +278,7 @@ fn ico(g: Genre) -> Ico {
     }
 }
 
-fn item_res(it: &Item) -> Res {
+pub fn item_res(it: &Item) -> Res {
     let action = Action::Ouvrir { cible: it.cible.clone(), args: None, dossier: None };
     let mut r = Res::new(ico(it.genre), it.nom.clone(), it.detail.clone(), action).cle(it.cible.clone());
     r.img = it.img.clone();

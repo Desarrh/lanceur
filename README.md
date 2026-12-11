@@ -13,6 +13,8 @@ What it finds and does:
 - **Prefixes**: `g` Google, `yt` YouTube, `gh` GitHub, `y` Tube, `v` Mémoire search, `t` add, find or check off a task (Tâches), `k <name|:port>` stop a dev server (Vigie), `ram`, `mode jeu`, `p <game>`, `bilan`, `d <project> [t|gh]` (VS Code, terminal, GitHub), `;snippet`, `:3000` (what listens on a port: open or kill), `c` (resume a Claude Code session), `!` (repeat last action).
 - **Selected text** in the foreground app (read through UI Automation, never by simulating Ctrl+C): translate, web search, format/compact JSON, compute/convert, open link or path.
 - Wrong keyboard layout tolerated (AZERTY ↔ QWERTY).
+- **Home screen**: press **Alt+Space again** while the bar is open (or click *Home* in the bar): recent games and apps (with their cover art), most-launched apps, recent projects, Bilan summary, sleep / game mode / lock. Esc goes back to the bar.
+- **Appearance**: the bar is a pane of glass over your desktop background (your Windows wallpaper, blurred). Drop an image or a folder on the bar to use it as background; type `fond` / `background` in the bar, or click *Appearance* on the home screen, for blur, accent and animations.
 - Headless: `Lanceur.exe --action "<query>"` runs the first result without UI (for a Stream Deck). Files and folders are not searched in this mode.
 
 ## English and French

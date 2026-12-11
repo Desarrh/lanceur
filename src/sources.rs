@@ -381,6 +381,14 @@ fn marcher(d: &Path, id: u32, depth: u32, out: &mut Fichiers) {
 
 #[cfg(test)]
 mod tests {
+    /// Liste les apps et jeux trouvés (pour préparer des réglages de test) : `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn lister_items() {
+        for it in super::items() {
+            println!("{:?}\t{}\t{}\t{}", it.genre, it.nom, it.cible, it.img.unwrap_or_default());
+        }
+    }
     use super::*;
 
     fn tmp(nom: &str) -> PathBuf {

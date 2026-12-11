@@ -1,7 +1,5 @@
-//! Accueil plein écran : une seule feuille de verre sur le fond d'image flouté, avec la recherche,
-//! la date et le résumé de Bilan en tête, puis trois colonnes séparées par des filets fins :
-//! « Reprendre » (le dernier lancé en grand, les suivants en liste), « Fréquents » (avec le
-//! nombre de lancements), « Projets » et actions. Tout vient de ce que le lanceur sait déjà :
+//! Accueil plein écran : des éléments séparés posés sur le fond d'image flouté (heure, recherche,
+//! résumé de Bilan, cartes « Reprendre », tuiles des fréquents, projets et actions). Tout vient de ce que le lanceur sait déjà :
 //! apprentissage, jeux et jaquettes, projets, résumé de Bilan. Aucun texte de remplissage.
 use super::*;
 use crate::sources::Genre;
@@ -11,7 +9,7 @@ use socle::theme::{Palette, anim, couleur};
 
 /// Ce que l'accueil montre, calculé à son ouverture.
 pub(super) struct Vitrine {
-    /// Derniers jeux et apps lancés, avec l'heure.
+    /// Les 4 derniers jeux et apps lancés (une rangée de cartes), avec l'heure.
     reprendre: Vec<(Res, u64)>,
     /// Les plus lancés (hors « Reprendre »), avec leur nombre de lancements.
     frequents: Vec<(Res, u32)>,
@@ -95,17 +93,13 @@ fn depuis(t: u64) -> String {
     }
 }
 
-fn genre(r: &Res) -> &'static str {
-    if r.ico == Ico::Jeu { tr!("Jeu") } else { "App" }
-}
-
 impl App {
     /// Calcule le contenu de l'accueil et demande ses images.
     fn faire_vitrine(&mut self) -> Vitrine {
         let usage = &self.s.appris.usage;
         let mut vus: Vec<(&sources::Item, u32, u64)> = self.d.items.iter().filter(|it| it.genre != Genre::Commande).filter_map(|it| usage.get(&it.cible).map(|&(n, t)| (it, n, t))).collect();
         vus.sort_by(|a, b| b.2.cmp(&a.2));
-        let reprendre: Vec<(Res, u64)> = vus.iter().take(6).map(|(it, _, t)| (en_grand(moteur::item_res(it)), *t)).collect();
+        let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it)), *t)).collect();
         vus.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
         let frequents: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !reprendre.iter().any(|(r, _)| r.cle.as_deref() == Some(it.cible.as_str()))).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it)), *n)).collect();
 
@@ -191,60 +185,79 @@ impl App {
         }
     }
 
-    /// Ligne cliquable à plat : survol en fondu, rien d'autre.
-    fn ligne(&self, ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, p: &Palette, choisie: bool) -> egui::Response {
+    /// Panneau de verre (zone déclarée au socle + liseré), ou surface du thème sans image.
+    fn plaque(&self, ui: &Ui, r: Rect, rayon: f32, p: &Palette) {
+        self.hab.marquer(ui.ctx(), r, rayon);
+        if self.hab.avec_image() {
+            let reflet = if self.hab.sombre() { Color32::WHITE.gamma_multiply(0.14) } else { Color32::WHITE.gamma_multiply(0.75) };
+            ui.painter().rect_stroke(r, cr(rayon), Stroke::new(1.0, reflet), StrokeKind::Inside);
+        } else {
+            ui.painter().rect(r, cr(rayon), self.hab.palette_base().surface, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        }
+    }
+
+    /// Pastille de verre (projet, action) : icône en accent puis nom. Renvoie la réponse.
+    fn pastille(&self, ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, ic: Icon, nom: &str, p: &Palette, choisie: bool) -> egui::Response {
+        self.plaque(ui, r, r.height() / 2.0, p);
         let rep = ui.interact(r, ui.scope_id().with(id), Sense::click());
-        anim::fond(ui, r, &rep, choisie, p.hover_bg, p.sel_bg, cr(6.0));
+        anim::fond(ui, r.shrink(1.0), &rep, choisie, p.hover_bg, p.sel_bg, cr(r.height() / 2.0));
+        socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(16.0, 16.0)), ic, p.accent);
+        ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, nom, FontId::proportional(14.0), p.text);
         rep
     }
 
+    /// Accueil sur tout l'écran (maquette B) : l'heure en grand, la recherche, le résumé de Bilan,
+    /// puis des éléments séparés posés sur le fond : grandes cartes « Reprendre », tuiles des
+    /// fréquents, et en bas les projets et les actions. Tout est en points d'une maquette de
+    /// 1280 × 800 points, agrandie selon l'écran (`echelle_accueil`).
     pub(super) fn dessiner_accueil(&mut self, ui: &mut Ui) {
         self.pal = self.palette_accueil();
         let p = self.pal;
         if self.vitrine.is_none() {
             self.vitrine = Some(self.faire_vitrine());
         }
-        let s = ui.max_rect();
-        let theme = socle::theme::palette(self.hab.sombre());
+        let ecran = ui.max_rect();
         if !self.hab.avec_image() {
-            ui.painter().rect_filled(s, 0.0, theme.bg);
+            ui.painter().rect_filled(ecran, 0.0, self.hab.palette_base().bg);
         }
+        // écran très large : une colonne centrée, le fond visible de part et d'autre
+        let s = Rect::from_center_size(ecran.center(), vec2(ecran.width().min(1280.0), ecran.height()));
         let affiche = self.affiche == 2;
         let fort = move |t: f32| FontId::new(t, if affiche { socle::theme::display() } else { socle::theme::bold() });
         if self.affiche == 1 {
             ui.ctx().request_repaint();
         }
-        let filet = Stroke::new(1.0, p.border);
+        // texte posé directement sur le fond : plus foncé si le gris ne s'y lit pas (thème clair)
+        let sur_fond = if self.hab.calques().is_none_or(|c| c.texte_lisible_sur_base) { p.muted } else { p.text };
         let section = |ui: &Ui, pos: Pos2, t: &str| {
-            ui.painter().text(pos, Align2::LEFT_TOP, t.to_uppercase(), gras(11.0), p.muted);
+            ui.painter().text(pos, Align2::LEFT_CENTER, t.to_uppercase(), gras(11.5), sur_fond);
         };
+        let (lx, rx) = (s.left() + 56.0, s.right() - 56.0);
 
-        // Une seule feuille de verre, centrée (1400 × 820 points au plus).
-        let feuille = Rect::from_center_size(s.center(), vec2((s.width() - 96.0).min(1400.0), (s.height() - 96.0).min(820.0)));
-        self.hab.marquer(ui.ctx(), feuille, 16.0);
-        if self.hab.avec_image() {
-            ui.painter().rect_stroke(feuille, cr(16.0), Stroke::new(1.0, if self.hab.sombre() { Color32::WHITE.gamma_multiply(0.12) } else { Color32::WHITE.gamma_multiply(0.6) }), StrokeKind::Inside);
-        } else {
-            ui.painter().rect(feuille, cr(16.0), theme.surface, filet, StrokeKind::Inside);
-        }
-        let (lx, rx) = (feuille.left() + 32.0, feuille.right() - 32.0);
-
-        // --- Tête : recherche à gauche ; date, heure et Bilan à droite ---
-        let tete = Rect::from_min_max(feuille.min, pos2(feuille.right(), feuille.top() + 84.0));
-        let champ = Rect::from_min_max(pos2(lx - 18.0, tete.top() + 10.0), pos2(lx + 620.0, tete.bottom() - 10.0));
-        self.dessiner_champ(ui, champ, 19.0);
+        // --- Tête : l'heure en grand, la date ; recherche ; Bilan à droite ---
         let (js, jour, mois, h, mi, sec) = heure_locale();
+        ui.painter().text(pos2(lx - 3.0, s.top() + 70.0), Align2::LEFT_CENTER, format!("{h:02}:{mi:02}"), fort(64.0), p.text);
         let date = tr!("{jour} {n} {mois}", jour = nom_jour(js), n = jour, mois = nom_mois(mois));
-        let heure = ui.painter().text(pos2(rx, tete.top() + 30.0), Align2::RIGHT_CENTER, format!("{h:02}:{mi:02}"), fort(22.0), p.text);
-        ui.painter().text(pos2(heure.left() - 12.0, tete.top() + 32.0), Align2::RIGHT_CENTER, &date, FontId::proportional(13.0), p.muted);
+        ui.painter().text(pos2(lx, s.top() + 122.0), Align2::LEFT_CENTER, &date, FontId::proportional(15.0), sur_fond);
         // l'heure change : une image par minute, seulement pendant que l'accueil est ouvert
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(60 - sec.min(59) as u64));
+
+        let sr = Rect::from_min_size(pos2(lx, s.top() + 156.0), vec2(620.0, 56.0));
+        self.plaque(ui, sr, 28.0, &p);
+        self.dessiner_champ(ui, sr.shrink2(vec2(4.0, 0.0)), 17.0);
+        if let Some((m, err)) = &self.msg {
+            socle::ui::paint_text_left(ui, Rect::from_min_size(pos2(lx, sr.bottom() + 6.0), vec2(620.0, 22.0)), lx + 24.0, m, FontId::proportional(13.0), if *err { p.del } else { p.accent }, 600.0);
+        }
+
         if let Some(b) = self.bilan.as_ref().map(|b| b.0.clone()).filter(|b| !b.is_empty()) {
-            let g = ui.painter().layout_no_wrap(b, FontId::proportional(13.0), p.text);
-            let r = Rect::from_min_size(pos2(rx - g.size().x - 22.0, tete.top() + 48.0), vec2(g.size().x + 22.0, 22.0));
-            let rep = ui.interact(r, ui.scope_id().with("bilan"), Sense::click()).on_hover_text(tr!("Ouvrir Bilan"));
-            socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 7.0, r.center().y), vec2(14.0, 14.0)), Icon::Chart, p.accent);
-            ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, if rep.hovered() { p.accent } else { p.text });
+            let carte = Rect::from_min_size(pos2(rx - 430.0, s.top() + 40.0), vec2(430.0, 92.0));
+            self.plaque(ui, carte, 18.0, &p);
+            let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text(tr!("Ouvrir Bilan"));
+            anim::fond(ui, carte.shrink(1.0), &rep, false, p.hover_bg, p.sel_bg, cr(18.0));
+            socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(carte.left() + 30.0, carte.top() + 30.0), vec2(16.0, 16.0)), Icon::Chart, p.accent);
+            ui.painter().text(pos2(carte.left() + 46.0, carte.top() + 30.0), Align2::LEFT_CENTER, "BILAN", gras(11.5), p.muted);
+            let g = ui.painter().layout(b, gras(18.0), p.text, carte.width() - 44.0);
+            ui.painter().galley(pos2(carte.left() + 22.0, carte.top() + 48.0), g, p.text);
             if rep.clicked()
                 && let Some(exe) = &self.d.apps.bilan
             {
@@ -253,31 +266,58 @@ impl App {
                 return;
             }
         }
-        ui.painter().hline(feuille.x_range(), tete.bottom(), filet);
 
-        // --- Pied : message, sinon les gestes utiles ---
-        let pied = Rect::from_min_max(pos2(feuille.left(), feuille.bottom() - 40.0), feuille.max);
-        ui.painter().hline(feuille.x_range(), pied.top(), filet);
-        let (texte_pied, couleur_pied) = match &self.msg {
-            Some((m, err)) => (m.clone(), if *err { p.del } else { p.accent }),
-            None => (tr!("Échap : barre · Alt+Espace : fermer · déposer une image : nouveau fond").to_string(), p.muted),
-        };
-        socle::ui::paint_text_left(ui, pied, lx, &texte_pied, FontId::proportional(12.0), couleur_pied, pied.width() - 200.0);
-        let g = ui.painter().layout_no_wrap(tr!("Apparence").to_string(), FontId::proportional(12.0), p.muted);
-        let bouton = Rect::from_min_size(pos2(rx - g.size().x - 22.0, pied.center().y - 12.0), vec2(g.size().x + 22.0, 24.0));
-        let rep_app = ui.interact(bouton, ui.scope_id().with("apparence"), Sense::click());
-        let c_app = if rep_app.hovered() || self.apparence { p.accent } else { p.muted };
-        socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(bouton.left() + 7.0, bouton.center().y), vec2(14.0, 14.0)), Icon::Image, c_app);
-        ui.painter().galley(pos2(bouton.left() + 22.0, bouton.center().y - g.size().y / 2.0), g, c_app);
-        if rep_app.clicked() {
+        let Some(v) = self.vitrine.take() else { return };
+        let mut lancer = None;
+
+        // --- Bas : projets à gauche, actions et « Apparence » à droite (pastilles de verre) ---
+        let by = s.bottom() - 120.0;
+        let mut ax = rx;
+        let mut fin_actions = rx;
+        let app_g = ui.painter().layout_no_wrap(tr!("Apparence").to_string(), FontId::proportional(14.0), p.text).size().x;
+        let r_app = Rect::from_min_size(pos2(ax - app_g - 56.0, by + 18.0), vec2(app_g + 56.0, 40.0));
+        if self.pastille(ui, r_app, "apparence", Icon::Image, tr!("Apparence"), &p, self.apparence).clicked() {
             self.apparence = !self.apparence;
         }
+        ax = r_app.left() - 10.0;
+        for (i, r) in v.actions.iter().enumerate().rev() {
+            let w = ui.painter().layout_no_wrap(r.titre.clone(), FontId::proportional(14.0), p.text).size().x + 56.0;
+            let rc = Rect::from_min_size(pos2(ax - w, by + 18.0), vec2(w, 40.0));
+            let confirme = r.cle.is_some() && self.confirm_clic == r.cle;
+            let ic = if r.ico == Ico::Jeu { Icon::Gamepad } else if r.cle.as_deref() == Some("cmd:Veille") { Icon::Sleep } else { Icon::Shield };
+            if self.pastille(ui, rc, ("action", i), ic, &r.titre, &p, confirme).on_hover_text(r.sous.as_str()).clicked() {
+                lancer = Some(r.clone());
+            }
+            ax = rc.left() - 10.0;
+            fin_actions = rc.left();
+        }
+        if !v.projets.is_empty() {
+            section(ui, pos2(lx, by), tr!("Projets"));
+        }
+        let mut x = lx;
+        for (i, (nom, r, quand)) in v.projets.iter().enumerate() {
+            let w = ui.painter().layout_no_wrap(nom.clone(), FontId::proportional(14.0), p.text).size().x + 56.0;
+            if x + w > fin_actions - 24.0 {
+                break;
+            }
+            let rc = Rect::from_min_size(pos2(x, by + 18.0), vec2(w, 40.0));
+            let bulle = match quand {
+                Some(t) => format!("{} · {}", r.titre, depuis(*t)),
+                None => r.titre.clone(),
+            };
+            if self.pastille(ui, rc, ("projet", i), Icon::Code, nom, &p, false).on_hover_text(bulle).clicked() {
+                lancer = Some(r.clone());
+            }
+            x = rc.right() + 10.0;
+        }
 
-        let corps = Rect::from_min_max(pos2(feuille.left(), tete.bottom()), pos2(feuille.right(), pied.top()));
-
-        // --- Réglages d'apparence (à la place du corps) ---
+        // --- Corps : réglages d'apparence, résultats d'une recherche, ou Reprendre et Fréquents ---
+        let haut = s.top() + 252.0;
+        let bas = by - 24.0;
         if self.apparence {
-            let inner = Rect::from_min_max(pos2(lx, corps.top() + 20.0), pos2((lx + 640.0).min(rx), corps.bottom() - 12.0));
+            let panneau = Rect::from_min_max(pos2(lx, haut - 12.0), pos2((lx + 680.0).min(rx), bas));
+            self.plaque(ui, panneau, 18.0, &p);
+            let inner = panneau.shrink2(vec2(24.0, 18.0));
             ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(inner.width() - 12.0);
@@ -286,141 +326,77 @@ impl App {
                     ui.label(egui::RichText::new(tr!("La barre montre le fond comme à travers une vitre ; l'accueil peut avoir son propre fond (« Fond propre à cette vue »).")).color(p.muted).size(12.0));
                 });
             });
-            return;
-        }
-
-        // --- Recherche en cours : les résultats prennent le corps ---
-        if !self.vide() {
-            let zone = Rect::from_min_max(pos2(feuille.left() + 14.0, corps.top() + 8.0), pos2((feuille.left() + 14.0 + 760.0).min(feuille.right() - 14.0), corps.bottom() - 8.0));
-            if let Some((k, alt)) = self.dessiner_liste(ui, zone) {
-                self.i = k;
-                self.choisir(k, alt);
+        } else if !self.vide() {
+            let total: f32 = self.lignes().iter().map(|x| x.1).sum();
+            let panneau = Rect::from_min_size(pos2(lx, sr.bottom() + 30.0), vec2(760.0f32.min(rx - lx), (total + 24.0).min(bas - sr.bottom() - 30.0)));
+            if total > 0.0 {
+                self.plaque(ui, panneau, 18.0, &p);
+                let zone = panneau.shrink2(vec2(6.0, 12.0));
+                // les icônes aussi restent dans le panneau
+                let clic = ui.scope(|ui| {
+                    ui.set_clip_rect(zone);
+                    self.dessiner_liste(ui, zone)
+                });
+                if let Some((k, alt)) = clic.inner {
+                    self.i = k;
+                    self.choisir(k, alt);
+                }
             }
-            return;
-        }
-
-        let Some(v) = self.vitrine.take() else { return };
-        let mut lancer = None;
-        // Trois colonnes à filets : Reprendre (la plus large), Fréquents, Projets et actions.
-        let largeur = corps.width();
-        let x1 = feuille.left() + largeur * 0.42;
-        let x2 = feuille.left() + largeur * 0.71;
-        ui.painter().vline(x1, corps.top() + 20.0..=corps.bottom() - 20.0, filet);
-        ui.painter().vline(x2, corps.top() + 20.0..=corps.bottom() - 20.0, filet);
-        let y0 = corps.top() + 24.0;
-
-        // Reprendre : le dernier lancé en grand (jaquette ou icône), les suivants en liste.
-        section(ui, pos2(lx, y0), tr!("Reprendre"));
-        match v.reprendre.split_first() {
-            None => {
-                ui.painter().text(pos2(lx, y0 + 30.0), Align2::LEFT_TOP, tr!("Rien encore : ce que tu lances apparaîtra ici."), FontId::proportional(13.0), p.muted);
+        } else {
+            // Fréquents : tuiles dans un panneau de verre, à droite
+            let gx = rx - 440.0;
+            if !v.frequents.is_empty() {
+                section(ui, pos2(gx, haut), tr!("Fréquents"));
+                let lignes = v.frequents.len().min(8).div_ceil(4);
+                let panneau = Rect::from_min_size(pos2(gx, haut + 18.0), vec2(440.0, 24.0 + 122.0 * lignes as f32));
+                self.plaque(ui, panneau, 20.0, &p);
+                let cw = (panneau.width() - 20.0) / 4.0;
+                for (i, (r, n)) in v.frequents.iter().take(8).enumerate() {
+                    let cell = Rect::from_min_size(pos2(panneau.left() + 10.0 + (i % 4) as f32 * cw, panneau.top() + 12.0 + (i / 4) as f32 * 122.0), vec2(cw, 116.0));
+                    let rep = ui.interact(cell, ui.scope_id().with(("freq", i)), Sense::click()).on_hover_text(tr!("{n} fois", n = n));
+                    anim::fond(ui, cell.shrink(4.0), &rep, false, p.hover_bg, p.sel_bg, cr(16.0));
+                    let lift = anim::soulever(ui, &rep, 3.0);
+                    self.icone_de(ui, r, Rect::from_center_size(pos2(cell.center().x, cell.top() + 46.0 + lift), vec2(56.0, 56.0)), &p);
+                    let g = socle::ui::trunc(ui, &r.titre, FontId::proportional(13.0), p.text, cw - 12.0);
+                    ui.painter().galley(pos2(cell.center().x - g.size().x / 2.0, cell.top() + 94.0 - g.size().y / 2.0), g, p.text);
+                    if rep.clicked() {
+                        lancer = Some(r.clone());
+                    }
+                }
             }
-            Some(((r, quand), suite)) => {
-                let haut = 270.0;
-                let zone = Rect::from_min_max(pos2(lx - 10.0, y0 + 24.0), pos2(x1 - 22.0, y0 + 24.0 + haut + 20.0));
-                let rep = self.ligne(ui, zone, "heros", &p, false);
-                let img = Rect::from_min_size(zone.min + vec2(10.0, 10.0), vec2(180.0, haut));
+            // Reprendre : grandes cartes (jaquette du jeu, ou icône de l'app sur du verre)
+            section(ui, pos2(lx, haut), tr!("Reprendre"));
+            if v.reprendre.is_empty() {
+                ui.painter().text(pos2(lx, haut + 30.0), Align2::LEFT_TOP, tr!("Rien encore : ce que tu lances apparaîtra ici."), FontId::proportional(14.0), sur_fond);
+            }
+            let place = ((gx - 24.0 - lx + 16.0) / 176.0).floor().max(1.0) as usize;
+            for (i, (r, quand)) in v.reprendre.iter().take(place).enumerate() {
+                let base = Rect::from_min_size(pos2(lx + i as f32 * 176.0, haut + 18.0), vec2(160.0, 240.0));
+                let rep = ui.interact(base, ui.scope_id().with(("reprendre", i)), Sense::click()).on_hover_text(r.sous.as_str());
+                let lift = anim::soulever(ui, &rep, 6.0);
+                let c = base.translate(vec2(0.0, lift));
                 let texture = r.img.as_ref().and_then(|k| self.icones.get(k)).and_then(|t| t.as_ref());
                 match texture {
                     Some(t) if r.ico == Ico::Jeu => {
-                        egui::Image::new((t.id(), img.size())).corner_radius(cr(8.0)).paint_at(ui, img);
+                        // ombre sous la jaquette seulement : sous du verre, elle le salirait
+                        ombre(ui, c, 14.0, if rep.hovered() { 36 } else { 24 }, if rep.hovered() { 16 } else { 10 });
+                        egui::Image::new((t.id(), c.size())).corner_radius(cr(14.0)).paint_at(ui, c);
+                        let bas = Rect::from_min_max(pos2(c.left(), c.bottom() - 90.0), c.max);
+                        degrade(ui, bas, Color32::BLACK.gamma_multiply(0.85), cr(14.0));
+                        let g = ui.painter().layout(r.titre.clone(), fort(16.0), Color32::WHITE, c.width() - 24.0);
+                        ui.painter().galley(pos2(c.left() + 12.0, c.bottom() - 12.0 - g.size().y), g, Color32::WHITE);
                     }
                     _ => {
-                        ui.painter().rect_filled(img, cr(8.0), p.soft);
-                        self.icone_de(ui, r, Rect::from_center_size(img.center(), vec2(72.0, 72.0)), &p);
+                        self.plaque(ui, c, 14.0, &p);
+                        self.icone_de(ui, r, Rect::from_center_size(pos2(c.center().x, c.top() + 92.0), vec2(72.0, 72.0)), &p);
+                        let g = ui.painter().layout(r.titre.clone(), fort(16.0), p.text, c.width() - 24.0);
+                        ui.painter().galley(pos2(c.left() + 12.0, c.bottom() - 12.0 - g.size().y), g, p.text);
                     }
                 }
-                ui.painter().rect_stroke(img, cr(8.0), filet, StrokeKind::Inside);
-                let tx = img.right() + 22.0;
-                let tw = zone.right() - tx - 10.0;
-                let nom = ui.painter().layout(r.titre.clone(), fort(26.0), p.text, tw);
-                let nh = nom.size().y;
-                ui.painter().galley(pos2(tx, img.top() + 4.0), nom, p.text);
-                let y = img.top() + 10.0 + nh;
-                // « Jeu · Steam · hier » : le détail de l'élément, sauf s'il répète le nom
-                let detail = if r.sous.is_empty() || r.sous.contains(&r.titre) { genre(r).to_string() } else { r.sous.clone() };
-                let g = socle::ui::trunc(ui, &format!("{detail} · {}", depuis(*quand)), FontId::proportional(13.0), p.muted, tw);
-                ui.painter().galley(pos2(tx, y), g, p.muted);
-                let lien = ui.painter().text(pos2(tx, img.bottom() - 6.0), Align2::LEFT_BOTTOM, if r.ico == Ico::Jeu { tr!("Jouer") } else { tr!("Ouvrir") }, gras(14.0), p.accent);
-                socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(lien.right() + 12.0, lien.center().y), vec2(12.0, 12.0)), Icon::ChevronRight, p.accent);
+                ui.painter().text(pos2(c.left() + 2.0, base.bottom() + 16.0), Align2::LEFT_CENTER, depuis(*quand), FontId::proportional(12.5), sur_fond);
                 if rep.clicked() {
                     lancer = Some(r.clone());
                 }
-                let mut y = zone.bottom() + 14.0;
-                for (i, (r, quand)) in suite.iter().enumerate() {
-                    if y + 40.0 > corps.bottom() - 12.0 {
-                        break;
-                    }
-                    let row = Rect::from_min_max(pos2(lx - 10.0, y), pos2(x1 - 22.0, y + 40.0));
-                    if self.ligne(ui, row, ("reprendre", i), &p, false).clicked() {
-                        lancer = Some(r.clone());
-                    }
-                    self.icone_de(ui, r, Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(24.0, 24.0)), &p);
-                    let quand = depuis(*quand);
-                    let gq = ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, &quand, FontId::proportional(12.0), p.muted);
-                    let g = socle::ui::trunc(ui, &r.titre, FontId::proportional(14.0), p.text, gq.left() - row.left() - 60.0);
-                    ui.painter().galley(pos2(row.left() + 46.0, row.center().y - g.size().y / 2.0), g, p.text);
-                    y += 40.0;
-                }
-            }
-        }
-
-        // Fréquents : liste dense, avec le nombre de lancements.
-        let fx = x1 + 28.0;
-        section(ui, pos2(fx, y0), tr!("Fréquents"));
-        let mut y = y0 + 24.0;
-        if v.frequents.is_empty() {
-            ui.painter().text(pos2(fx, y + 6.0), Align2::LEFT_TOP, tr!("Rien encore."), FontId::proportional(13.0), p.muted);
-        }
-        for (i, (r, n)) in v.frequents.iter().enumerate() {
-            if y + 36.0 > corps.bottom() - 12.0 {
-                break;
-            }
-            let row = Rect::from_min_max(pos2(fx - 10.0, y), pos2(x2 - 18.0, y + 36.0));
-            if self.ligne(ui, row, ("freq", i), &p, false).on_hover_text(r.sous.as_str()).clicked() {
-                lancer = Some(r.clone());
-            }
-            self.icone_de(ui, r, Rect::from_center_size(pos2(row.left() + 22.0, row.center().y), vec2(22.0, 22.0)), &p);
-            let gn = ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, tr!("{n} fois", n = n), FontId::proportional(12.0), p.muted);
-            let g = socle::ui::trunc(ui, &r.titre, FontId::proportional(14.0), p.text, gn.left() - row.left() - 56.0);
-            ui.painter().galley(pos2(row.left() + 42.0, row.center().y - g.size().y / 2.0), g, p.text);
-            y += 36.0;
-        }
-
-        // Projets (ouverts par « d ») puis actions rapides.
-        let px = x2 + 28.0;
-        section(ui, pos2(px, y0), tr!("Projets"));
-        let mut y = y0 + 24.0;
-        let bas_projets = corps.bottom() - 24.0 - 36.0 * v.actions.len() as f32 - 30.0;
-        for (i, (nom, r, quand)) in v.projets.iter().enumerate() {
-            if y + 36.0 > bas_projets {
-                break;
-            }
-            let row = Rect::from_min_max(pos2(px - 10.0, y), pos2(rx + 10.0, y + 36.0));
-            if self.ligne(ui, row, ("projet", i), &p, false).on_hover_text(r.titre.as_str()).clicked() {
-                lancer = Some(r.clone());
-            }
-            let droite = match quand {
-                Some(t) => ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, depuis(*t), FontId::proportional(12.0), p.muted).left(),
-                None => row.right(),
-            };
-            let g = socle::ui::trunc(ui, nom, FontId::proportional(14.0), p.text, droite - row.left() - 30.0);
-            ui.painter().galley(pos2(row.left() + 10.0, row.center().y - g.size().y / 2.0), g, p.text);
-            y += 36.0;
-        }
-        if !v.actions.is_empty() {
-            let mut y = corps.bottom() - 16.0 - 36.0 * v.actions.len() as f32;
-            ui.painter().hline(px - 10.0..=rx + 10.0, y - 10.0, filet);
-            for (i, r) in v.actions.iter().enumerate() {
-                let row = Rect::from_min_max(pos2(px - 10.0, y), pos2(rx + 10.0, y + 36.0));
-                let confirme = r.cle.is_some() && self.confirm_clic == r.cle;
-                if self.ligne(ui, row, ("action", i), &p, confirme).on_hover_text(r.sous.as_str()).clicked() {
-                    lancer = Some(r.clone());
-                }
-                let ic = if r.ico == Ico::Jeu { Icon::Gamepad } else if r.cle.as_deref() == Some("cmd:Veille") { Icon::Sleep } else { Icon::Shield };
-                socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), vec2(16.0, 16.0)), ic, p.muted);
-                ui.painter().text(pos2(row.left() + 36.0, row.center().y), Align2::LEFT_CENTER, &r.titre, FontId::proportional(14.0), p.text);
-                y += 36.0;
             }
         }
 
@@ -429,4 +405,23 @@ impl App {
             self.lancer(r);
         }
     }
+}
+
+/// Ombre portée noire, douce (aucune couleur : pas de halo).
+fn ombre(ui: &Ui, r: Rect, rayon: f32, flou: u8, dy: i8) {
+    ui.painter().add(egui::Shadow { offset: [0, dy], blur: flou, spread: 0, color: Color32::BLACK.gamma_multiply(0.45) }.as_shape(r, cr(rayon)));
+}
+
+/// Dégradé vertical transparent → `c` à coins arrondis : petite texture de 64 px étirée,
+/// gardée dans la mémoire d'egui.
+fn degrade(ui: &Ui, r: Rect, c: Color32, coins: CornerRadius) {
+    let id = egui::Id::unique("lanceur.degrade").with(c);
+    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let px: Vec<Color32> = (0..64).map(|i| c.gamma_multiply(i as f32 / 63.0)).collect();
+        let t = ui.ctx().load_texture("lanceur-degrade", egui::ColorImage::new([1, 64], px), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().add(egui::epaint::RectShape::filled(r, coins, Color32::WHITE).with_texture(tex.id(), uv));
 }

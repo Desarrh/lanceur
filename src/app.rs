@@ -19,7 +19,7 @@ const EN: &str = include_str!("../lang/en.txt");
 pub fn langue(choix: &str) {
     socle::i18n::init(&[("en", EN)], choix);
 }
-pub const LARGEUR: f32 = 680.0;
+pub const LARGEUR: f32 = 700.0;
 const CHAMP: f32 = 64.0;
 const LIGNE: f32 = 48.0;
 const LIGNE_CALC: f32 = 66.0;
@@ -359,7 +359,10 @@ impl App {
         self.verifier_maj();
         self.q.clear();
         self.prefixe = None;
-        if self.d.apps.bilan_resume && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
+        if socle::testmode::enabled() {
+            // Captures : un résumé de test, jamais l'activité réelle.
+            self.bilan = std::env::var("LANCEUR_BILAN").ok().map(|b| (b, Instant::now()));
+        } else if self.d.apps.bilan_resume && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
             self.bilan = Some((String::new(), Instant::now()));
             let apps = self.d.apps.clone();
             self.fond(move || Evt::Async(Req::Bilan, integr::faire(&Req::Bilan, &apps)));
@@ -922,7 +925,7 @@ impl App {
         self.precharger();
         match self.hab.calques().filter(|_| self.hab.avec_image()) {
             Some(c) => vitre(c, buf, w, h, v),
-            None => buf.fill(socle::theme::palette(self.hab.sombre()).clear_u32()),
+            None => buf.fill(self.hab.palette_base().clear_u32()),
         }
     }
 
@@ -943,6 +946,9 @@ impl App {
         }
         self.accueil = true;
         self.apparence = false;
+        // Tout l'accueil grandit avec la hauteur de l'écran (maquette de 800 points de haut).
+        let ppp = self.ctx.native_pixels_per_point().unwrap_or(1.0);
+        self.ctx.set_zoom_factor((self.vitre.mh as f32 / ppp / 800.0).clamp(1.0, 3.0));
         self.confirm_clic = None;
         self.hab.vue("accueil");
         self.q.clear();
@@ -966,6 +972,7 @@ impl App {
         }
         self.accueil = false;
         self.apparence = false;
+        self.ctx.set_zoom_factor(1.0);
         self.hab.vue("");
         self.q.clear();
         self.prefixe = None;
@@ -1025,7 +1032,7 @@ impl App {
                 .frame(egui::Frame::NONE)
                 .font(FontId::proportional(taille))
                 .text_color(p.text)
-                .hint_text(egui::RichText::new(aide).color(p.muted))
+                .hint_text(egui::RichText::new(aide).color(p.muted).size(taille))
                 .desired_width(edit_rect.width()),
         );
         if std::mem::take(&mut self.curseur_fin)

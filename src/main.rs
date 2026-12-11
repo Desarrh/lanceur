@@ -61,6 +61,8 @@ struct Runner {
     plein: bool,
     /// Écran de la dernière ouverture : (position de la barre, origine et taille de l'écran).
     ecran: Option<Ecran>,
+    /// Couleur du liseré DWM de la barre (suit l'accent quand le thème change).
+    lisere: Option<egui::Color32>,
 }
 
 /// Position de la barre, origine et taille de l'écran (pixels physiques).
@@ -232,6 +234,10 @@ impl Runner {
             }
         });
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
+        if self.visible && !self.plein && self.lisere != Some(app.pal.accent) {
+            self.lisere = Some(app.pal.accent);
+            dwm(hwnd(&gfx.window), self.lisere);
+        }
         if self.visible {
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             if gfx.surface.resize(w, h).is_ok() && let Ok(mut buf) = gfx.surface.buffer_mut() {
@@ -575,6 +581,7 @@ fn main() {
         erreur,
         plein: false,
         ecran: None,
+        lisere: None,
     };
     let _ = event_loop.run_app(&mut runner);
 }

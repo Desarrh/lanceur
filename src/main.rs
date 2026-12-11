@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod calc;
+mod capture;
 mod fond;
 mod icones;
 mod integr;
@@ -61,11 +62,11 @@ struct Runner {
     plein: bool,
     /// Écran de la dernière ouverture : (position de la barre, origine et taille de l'écran).
     ecran: Option<Ecran>,
-    /// Couleur du liseré DWM de la barre (suit l'accent quand le thème change).
-    lisere: Option<egui::Color32>,
+    /// Mode test : échelle imposée (`LANCEUR_ECHELLE=1.25` : captures au cadrage des maquettes).
+    zoom: f32,
 }
 
-/// Position de la barre, origine et taille de l'écran (pixels physiques).
+/// Position de la fenêtre de la barre, origine et taille de l'écran (pixels physiques).
 #[derive(Clone, Copy)]
 struct Ecran {
     barre: PhysicalPosition<i32>,
@@ -81,12 +82,12 @@ fn hwnd(w: &Window) -> isize {
     }
 }
 
-/// Coins arrondis de Windows 11 et liseré de la couleur d'accent (DWM : gratuit, rien à peindre).
-/// `None` : plein écran, ni coins ni liseré.
-fn dwm(h: isize, accent: Option<egui::Color32>) {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute};
-    let coin = if accent.is_some() { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
-    let couleur: u32 = accent.map_or(DWMWA_COLOR_NONE, |a| a.r() as u32 | (a.g() as u32) << 8 | (a.b() as u32) << 16);
+/// Ni coins arrondis ni liseré de DWM : la fenêtre montre le bureau capturé autour de la barre,
+/// qui dessine elle-même ses coins, son ombre et son reflet (maquette A).
+fn dwm(h: isize) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    let coin = DWMWCP_DONOTROUND;
+    let couleur: u32 = DWMWA_COLOR_NONE;
     unsafe {
         DwmSetWindowAttribute(h as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &coin as *const _ as _, 4);
         DwmSetWindowAttribute(h as _, DWMWA_BORDER_COLOR as u32, &couleur as *const _ as _, 4);
@@ -110,11 +111,22 @@ fn opacite(h: isize, a: Option<u8>) {
     }
 }
 
-/// Durée de l'apparition (fondu + glissement de 10 px vers le haut).
+/// Durée de l'apparition (fondu ; sans glissement : le bureau capturé autour ne doit pas bouger).
 const ANIM_MS: f32 = 110.0;
 
-/// Écran sous la souris (l'utilisateur regarde là), barre au quart supérieur.
-fn position(w: &Window) -> Option<Ecran> {
+/// Échelle de la fenêtre : celle de l'écran (× échelle de test).
+fn echelle(w: &Window, zoom: f32) -> f64 {
+    w.scale_factor() * zoom as f64
+}
+
+fn physique(w: &Window, zoom: f32, (lw, lh): (f32, f32)) -> PhysicalSize<u32> {
+    let s = echelle(w, zoom);
+    PhysicalSize::new((lw as f64 * s).round() as u32, (lh as f64 * s).round() as u32)
+}
+
+/// Écran sous la souris (l'utilisateur regarde là), barre à 150 / 800 de la hauteur (maquette) ; la fenêtre
+/// commence `MARGE` avant la barre (le bureau capturé autour).
+fn position(w: &Window, zoom: f32) -> Option<Ecran> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut pt = POINT { x: 0, y: 0 };
@@ -128,13 +140,20 @@ fn position(w: &Window) -> Option<Ecran> {
         })
         .cloned()
         .or_else(|| w.primary_monitor())?;
-    let (p, s) = (m.position(), m.size());
-    let larg = app::LARGEUR as f64 * m.scale_factor();
-    Some(Ecran { barre: PhysicalPosition::new(p.x + ((s.width as f64 - larg) / 2.0) as i32, p.y + (s.height as f64 * 0.22) as i32), origine: p, taille: s })
+    let (p, mut s) = (m.position(), m.size());
+    // mode test : écran imaginaire (`LANCEUR_ECRAN=1600x1000`), au cadrage des maquettes
+    if let Some((w, h)) = std::env::var("LANCEUR_ECRAN").ok().filter(|_| socle::testmode::enabled()).and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+        s = PhysicalSize::new(w, h);
+    }
+    let k = m.scale_factor() * zoom as f64;
+    let larg = app::LARGEUR as f64 * k;
+    let marge = (app::MARGE as f64 * k).round() as i32;
+    Some(Ecran { barre: PhysicalPosition::new(p.x + ((s.width as f64 - larg) / 2.0) as i32 - marge, p.y + (s.height as f64 * 0.1875) as i32 - marge), origine: p, taille: s })
 }
 
 impl Runner {
-    fn afficher(&mut self, sel: Option<String>) {
+    fn afficher(&mut self, sel: Option<String>, accueil: bool) {
+        let zoom = self.zoom;
         let (Some(gfx), Some(app)) = (self.gfx.as_ref(), self.app.as_mut()) else { return };
         if self.visible {
             if sel.is_some() {
@@ -145,25 +164,48 @@ impl Runner {
         }
         self.ouvert_a = Some(Instant::now());
         app.ouvrir(sel);
-        let h = app.hauteur();
-        self.hauteur = h;
-        let _ = gfx.window.request_inner_size(LogicalSize::new(app::LARGEUR, h));
-        let ecran = position(&gfx.window);
+        let ecran = position(&gfx.window, zoom);
         if let Some(e) = ecran {
             app.vitre = app::Vitre { ox: e.barre.x - e.origine.x, oy: e.barre.y - e.origine.y, mw: e.taille.width, mh: e.taille.height };
             self.ecran = Some(e);
+            // le bureau derrière la fenêtre de la barre (taille maximale), pris fenêtre cachée ;
+            // l'écran entier suit sur un thread (accueil)
+            let t0 = Instant::now();
+            let m = physique(&gfx.window, zoom, app::fenetre_max());
+            let zone = (e.barre.x, e.barre.y, m.width, m.height);
+            let ecran = (e.origine.x, e.origine.y, e.taille.width, e.taille.height);
+            let cap = capture::prendre(zone, ecran);
+            if self.mesure {
+                eprintln!("capture de l'écran : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            if let Some(c) = cap {
+                app.poser_capture(c, ecran, accueil);
+            }
         }
-        dwm(hwnd(&gfx.window), Some(app.pal.accent));
-        let pos = ecran.map(|e| e.barre);
+        if accueil {
+            app.ouvrir_accueil();
+        }
+        // le verre de la barre (ou de l'accueil) en général prêt en moins de 30 ms ; sinon un voile uni
+        app.attendre_verre(std::time::Duration::from_millis(if accueil { 50 } else { 30 }));
+        if self.mesure && let Some(t) = self.ouvert_a {
+            eprintln!("verre attendu : {:.1} ms après l'ouverture", t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let h = app.hauteur();
+        self.hauteur = h;
+        dwm(hwnd(&gfx.window));
+        let pos = ecran.map(|e| if accueil { e.origine } else { e.barre });
+        let taille = match ecran {
+            Some(e) if accueil => e.taille,
+            _ => physique(&gfx.window, zoom, app.taille_fenetre()),
+        };
+        let _ = gfx.window.request_inner_size(taille);
         if let Some(p) = pos {
-            gfx.window.set_outer_position(PhysicalPosition::new(p.x, p.y + 10));
+            gfx.window.set_outer_position(p);
         }
+        self.plein = accueil;
         if socle::testmode::enabled() {
             socle::testmode::hide(hwnd(&gfx.window)); // opacité 0, sans activation, avant d'apparaître
             gfx.window.set_visible(true);
-            if let Some(p) = pos {
-                gfx.window.set_outer_position(p);
-            }
         } else {
             // La saisie marche dès la 1re image : l'animation ne fait que l'habiller.
             opacite(hwnd(&gfx.window), Some(0));
@@ -190,6 +232,7 @@ impl Runner {
         if let Some(app) = self.app.as_mut() {
             app.cacher = false;
             app.retour_barre();
+            app.oublier_capture();
             app.flush();
         }
     }
@@ -200,15 +243,14 @@ impl Runner {
         if self.anim.take().is_some() && !socle::testmode::enabled() {
             opacite(hwnd(&gfx.window), None);
         }
+        app.attendre_verre(std::time::Duration::from_millis(50));
         if app.accueil {
             gfx.window.set_outer_position(e.origine);
             let _ = gfx.window.request_inner_size(e.taille);
-            dwm(hwnd(&gfx.window), None);
         } else {
             self.hauteur = app.hauteur();
             gfx.window.set_outer_position(e.barre);
-            let _ = gfx.window.request_inner_size(LogicalSize::new(app::LARGEUR, self.hauteur));
-            dwm(hwnd(&gfx.window), Some(app.pal.accent));
+            let _ = gfx.window.request_inner_size(physique(&gfx.window, self.zoom, app.taille_fenetre()));
         }
         self.plein = app.accueil;
         if !socle::testmode::enabled() {
@@ -234,9 +276,8 @@ impl Runner {
             }
         });
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
-        if self.visible && !self.plein && self.lisere != Some(app.pal.accent) {
-            self.lisere = Some(app.pal.accent);
-            dwm(hwnd(&gfx.window), self.lisere);
+        if let Some(r) = app.raccourci_change.take() {
+            fond::changer_raccourci(&r);
         }
         if self.visible {
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -258,7 +299,6 @@ impl Runner {
                     opacite(h, None);
                     self.anim = None;
                 } else {
-                    gfx.window.set_outer_position(PhysicalPosition::new(p.x, p.y + ((1.0 - e) * 10.0) as i32));
                     opacite(h, Some((e * 255.0) as u8));
                     gfx.window.request_redraw();
                 }
@@ -278,7 +318,7 @@ impl Runner {
         let hh = app.hauteur();
         if self.visible && !self.plein && (hh - self.hauteur).abs() > 0.5 {
             self.hauteur = hh;
-            let _ = gfx.window.request_inner_size(LogicalSize::new(app::LARGEUR, hh));
+            let _ = gfx.window.request_inner_size(physique(&gfx.window, self.zoom, app.taille_fenetre()));
             gfx.window.request_redraw();
         }
         // Mode test : `LANCEUR_CAPTURE=f.png` capture la barre invisible puis quitte.
@@ -316,13 +356,13 @@ impl ApplicationHandler<Evt> for Runner {
         }
         let mut attrs = Window::default_attributes()
             .with_title("Lanceur")
-            .with_inner_size(LogicalSize::new(app::LARGEUR, 58.0))
+            .with_inner_size(LogicalSize::new(app::LARGEUR + 2.0 * app::MARGE, 200.0))
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_skip_taskbar(true)
-            .with_undecorated_shadow(true)
+            .with_undecorated_shadow(false)
             .with_window_icon(window_icon());
         // Règle n° 0 : en test, jamais de fenêtre active (ShowWindow ne doit pas voler le focus).
         if socle::testmode::enabled() {
@@ -348,13 +388,15 @@ impl ApplicationHandler<Evt> for Runner {
         self.gfx = Some(Gfx { window, egui, _context: context, surface, renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra) });
         if let Some((s, d)) = self.init.take() {
             let mut a = app::App::new(&self.ctx, s, d);
+            a.zoom_barre = self.zoom;
+            self.ctx.set_zoom_factor(self.zoom);
             if let Some(e) = self.erreur.take() {
                 a.erreur(e);
             }
             if let Some(g) = &self.gfx {
-                dwm(hwnd(&g.window), Some(a.pal.accent));
-                // Fond de la barre préparé dès maintenant (thread) : prêt à la 1re ouverture.
-                if let Some(e) = position(&g.window) {
+                dwm(hwnd(&g.window));
+                // Fond d'une image choisie préparé dès maintenant (thread) : prêt à la 1re ouverture.
+                if let Some(e) = position(&g.window, self.zoom) {
                     a.vitre = app::Vitre { ox: e.barre.x - e.origine.x, oy: e.barre.y - e.origine.y, mw: e.taille.width, mh: e.taille.height };
                     a.precharger();
                 }
@@ -372,12 +414,11 @@ impl ApplicationHandler<Evt> for Runner {
         socle::update::confirm_started();
         // Mode test : ouvre la barre invisible avec une requête, pour la capture.
         if socle::testmode::enabled() {
-            self.afficher(None);
+            let accueil = std::env::var_os("LANCEUR_ACCUEIL").is_some();
+            self.afficher(None, accueil);
             if let Some(app) = self.app.as_mut() {
-                match std::env::var("LANCEUR_ACCUEIL").as_deref() {
-                    Ok("apparence") => app.ouvrir_apparence(),
-                    Ok(_) => app.ouvrir_accueil(),
-                    Err(_) => {}
+                if std::env::var("LANCEUR_ACCUEIL").as_deref() == Ok("apparence") {
+                    app.ouvrir_apparence();
                 }
                 if let Ok(q) = std::env::var("LANCEUR_REQUETE") {
                     app.taper(&q);
@@ -409,9 +450,10 @@ impl ApplicationHandler<Evt> for Runner {
                     self.next_repaint = Some(self.next_repaint.map_or(t, |n| n.min(t)));
                 }
             }
-            Evt::Fond(fond::Fond::Afficher { sel, .. }) => {
-                if self.visible && sel.is_none() {
+            Evt::Fond(fond::Fond::Afficher { sel, accueil }) => {
+                if self.visible && (sel.is_none() || accueil) {
                     // Alt+Espace une 2e fois : l'accueil plein écran ; une 3e fois : referme.
+                    // Raccourci de l'accueil : ouvre l'accueil, ou le referme s'il est affiché.
                     match self.app.as_mut() {
                         Some(app) if !app.accueil => {
                             app.ouvrir_accueil();
@@ -422,7 +464,15 @@ impl ApplicationHandler<Evt> for Runner {
                         _ => self.cacher(),
                     }
                 } else {
-                    self.afficher(sel);
+                    self.afficher(sel, accueil);
+                }
+            }
+            Evt::Fond(fond::Fond::Raccourci(r)) => {
+                if let Some(app) = self.app.as_mut() {
+                    app.raccourci_pris(r);
+                    if let Some(g) = &self.gfx {
+                        g.window.request_redraw();
+                    }
                 }
             }
             Evt::Fond(fond::Fond::Selection(s)) => {
@@ -451,7 +501,7 @@ impl ApplicationHandler<Evt> for Runner {
                         app.action_en_fond(q);
                     }
                 } else if !args.iter().any(|a| a == "--fond") {
-                    self.afficher(None);
+                    self.afficher(None, false);
                 }
             }
         }
@@ -555,11 +605,14 @@ fn main() {
     // Règle n° 0 : en mode test, ni raccourci global ni icône de notification.
     if !socle::testmode::enabled() {
         let p = std::sync::Mutex::new(proxy.clone());
-        let rx = fond::start(move |f| {
-            if let Ok(p) = p.lock() {
-                let _ = p.send_event(Evt::Fond(f));
-            }
-        });
+        let rx = fond::start(
+            move |f| {
+                if let Ok(p) = p.lock() {
+                    let _ = p.send_event(Evt::Fond(f));
+                }
+            },
+            settings.raccourci_accueil.clone(),
+        );
         if let Ok(Err(e)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
             erreur = Some(e);
         }
@@ -581,7 +634,7 @@ fn main() {
         erreur,
         plein: false,
         ecran: None,
-        lisere: None,
+        zoom: std::env::var("LANCEUR_ECHELLE").ok().and_then(|z| z.parse().ok()).filter(|_| socle::testmode::enabled()).unwrap_or(1.0f32).clamp(0.5, 3.0),
     };
     let _ = event_loop.run_app(&mut runner);
 }

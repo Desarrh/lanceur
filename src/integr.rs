@@ -74,6 +74,7 @@ pub fn detecter() -> Apps {
         vigie_dev: a_mot(&vigie, "VigieCli", "etat-dev") && a_mot(&vigie, "VigieCli", "couper-dev"),
         memoire_cherche: a_mot(&memoire, "MemoireCli", "chercher"),
         bilan_resume: a_mot(&bilan, "BilanCli", "resume"),
+        bilan_chiffres: a_mot(&bilan, "BilanCli", "chiffres"),
         taches_cli: ["ajouter", "comprendre", "lister", "cocher"].iter().all(|m| a_mot(&taches, "TachesCli", m)),
         taches,
         penombre_cli: ["niveau", "urgence", "etat"].iter().all(|m| a_mot(&penombre, "PenombreCli", m)),
@@ -221,6 +222,31 @@ fn penombre_etat(apps: &Apps) -> Vec<Res> {
     let mut r = Res::new(Ico::Jauge, tr!("Pénombre : {n}", n = niveau), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
     r.section = Some("Pénombre".into());
     vec![r]
+}
+
+/// `Bilan --chiffres` : minutes d'écran et de jeu d'aujourd'hui, commits de la semaine ; `None` = inconnu.
+pub fn bilan_chiffres(apps: &Apps) -> Option<[Option<u32>; 3]> {
+    let exe = apps.bilan.as_ref().filter(|_| apps.bilan_chiffres)?;
+    match sysw::run_capture(exe, &["--chiffres"], Duration::from_millis(1500)) {
+        Ok((0, out)) => Some(lire_chiffres(&out)).filter(|c| c.iter().any(Option::is_some)),
+        _ => None,
+    }
+}
+
+/// Lignes `clé<TAB>valeur` (`ecran`, `jeu` en minutes, `commits`) ; accepte aussi `clé=valeur;…`.
+pub fn lire_chiffres(s: &str) -> [Option<u32>; 3] {
+    let mut c = [None; 3];
+    for l in s.split(['\n', ';']) {
+        let Some((k, v)) = l.trim().split_once(['\t', '=', ' ']) else { continue };
+        let i = match k.trim() {
+            "ecran" => 0,
+            "jeu" => 1,
+            "commits" => 2,
+            _ => continue,
+        };
+        c[i] = v.trim().parse().ok();
+    }
+    c
 }
 
 fn bilan(apps: &Apps) -> Vec<Res> {

@@ -12,7 +12,7 @@ pub enum Genre {
     Commande,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Item {
     pub genre: Genre,
     pub nom: String,
@@ -20,6 +20,7 @@ pub struct Item {
     pub cible: String,
     pub detail: String,
     /// Image (voir `Res::img`).
+    #[serde(default)]
     pub img: Option<String>,
 }
 

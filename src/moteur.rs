@@ -136,6 +136,8 @@ pub struct Apps {
     pub memoire_cherche: bool,
     pub bilan: Option<PathBuf>,
     pub bilan_resume: bool,
+    /// `BilanCli` contient `chiffres` : minutes d'écran, de concentration et de jeu du jour.
+    pub bilan_chiffres: bool,
     pub taches: Option<PathBuf>,
     /// `TachesCli` contient `ajouter comprendre lister cocher`.
     pub taches_cli: bool,
@@ -650,6 +652,7 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
     let mut s: Vec<(i32, usize)> = noms.iter().enumerate().filter_map(|(i, n)| if nom.is_empty() { Some((cx.appris.bonus(&format!("dev:{n}")), i)) } else { socle::fuzzy::score(n, nom).map(|s| (s + cx.appris.bonus(&format!("dev:{n}")), i)) }).collect();
     s.sort_by(|a, b| b.0.cmp(&a.0));
     let mut v = vec![];
+    let premier = s.first().map(|x| x.1);
     for (_, i) in s.into_iter().take(8) {
         let p = &cx.projets[i];
         let ps = p.to_string_lossy().into_owned();
@@ -667,13 +670,36 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
                 None => Res::new(Ico::Git, tr!("{n} : pas de dépôt GitHub", n = n), tr!("remote « origin » absent"), Action::Rien),
             },
             _ => match &cx.apps.code {
-                Some(code) => Res::new(Ico::Code, tr!("{n} : VS Code", n = n), &ps, Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }),
-                None => Res::new(Ico::Dossier, tr!("{n} : dossier", n = n), tr!("{chemin} (VS Code introuvable)", chemin = ps), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }),
+                Some(code) => Res::new(Ico::Code, n.as_str(), &ps, Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }),
+                None => Res::new(Ico::Dossier, n.as_str(), &ps, Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }),
             },
         };
         let mut r = r.cle(format!("dev:{n}"));
         r.alt = Some(Action::Ouvrir { cible: ps, args: None, dossier: None });
         v.push(r);
+    }
+    // Un projet nommé : ses actions dessous (terminal, éditeur, dossier, GitHub).
+    if mode.is_empty() && !nom.is_empty() && let Some(i) = premier {
+        let p = &cx.projets[i];
+        let ps = p.to_string_lossy().into_owned();
+        let n = &noms[i];
+        let sec = format!("{} · {n}", tr!("Actions"));
+        let (cible, args) = match &cx.apps.wt {
+            Some(wt) => (wt.to_string_lossy().into_owned(), Some(format!("-d {}", quote(&ps)))),
+            None => ("powershell.exe".to_string(), None),
+        };
+        let mut a = vec![Res::new(Ico::Terminal, tr!("Ouvrir dans le terminal"), if cx.apps.wt.is_some() { "Windows Terminal" } else { "PowerShell" }, Action::Ouvrir { cible, args, dossier: Some(ps.clone()) })];
+        if let Some(code) = &cx.apps.code {
+            a.push(Res::new(Ico::Code, tr!("Ouvrir dans l'éditeur"), "VS Code", Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }));
+        }
+        a.push(Res::new(Ico::Dossier, tr!("Ouvrir le dossier"), ps.clone(), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }));
+        if let Some(u) = crate::sources::github(p) {
+            a.push(Res::new(Ico::Web, tr!("Voir sur GitHub"), u.trim_start_matches("https://").to_string(), Action::Ouvrir { cible: u, args: None, dossier: None }));
+        }
+        for mut r in a {
+            r.section = Some(sec.clone());
+            v.push(r.cle(format!("dev:{n}")));
+        }
     }
     if v.is_empty() {
         v.push(Res::new(Ico::Code, tr!("Aucun projet « {nom} »", nom = nom), crate::sources::racine_dev().to_string_lossy(), Action::Rien));

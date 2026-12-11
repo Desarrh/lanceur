@@ -3,7 +3,7 @@
 //! apprentissage, jeux et jaquettes, projets, résumé de Bilan. Aucun texte de remplissage.
 use super::*;
 use crate::sources::Genre;
-use egui::{Align2, CornerRadius, Painter, Pos2, Stroke, StrokeKind, UiBuilder};
+use egui::{Align2, CornerRadius, Pos2, Stroke, StrokeKind, UiBuilder};
 use socle::icons::Icon;
 use socle::theme::{Palette, anim, couleur};
 
@@ -11,7 +11,7 @@ use socle::theme::{Palette, anim, couleur};
 pub(super) struct Vitrine {
     /// Les 4 derniers jeux et apps lancés (une rangée de cartes), avec l'heure.
     reprendre: Vec<(Res, u64)>,
-    /// Les plus lancés (hors « Reprendre »), avec leur nombre de lancements.
+    /// Les épinglés d'abord (nombre = 0), puis les plus lancés hors « Reprendre ».
     frequents: Vec<(Res, u32)>,
     /// Projets : (nom, résultat de `d <nom>`, dernière ouverture).
     projets: Vec<(String, Res, Option<u64>)>,
@@ -21,18 +21,6 @@ pub(super) struct Vitrine {
 
 fn cr(r: f32) -> CornerRadius {
     CornerRadius::same(r as u8)
-}
-
-/// Touche dessinée (« Maj ↵ ») dont le bord droit est en `pos` (centrée sur `pos.y`). Renvoie sa
-/// largeur. Réservée à la ligne active de la liste.
-pub(super) fn touche(painter: &Painter, pos: Pos2, s: &str, p: &Palette, c: Color32) -> f32 {
-    let g = painter.layout_no_wrap(s.to_string(), FontId::proportional(11.0), c);
-    let w = g.size().x + 10.0;
-    let x = pos.x - w;
-    let r = Rect::from_min_size(pos2(x, pos.y - 9.0), vec2(w, 18.0));
-    painter.rect_stroke(r, cr(4.0), Stroke::new(1.0, if c == p.muted { p.border } else { c }), StrokeKind::Inside);
-    painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, c);
-    w
 }
 
 /// Image du résultat en grand pour l'accueil : jaquette 240×360, icône Windows 64 px.
@@ -101,7 +89,10 @@ impl App {
         vus.sort_by(|a, b| b.2.cmp(&a.2));
         let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it)), *t)).collect();
         vus.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-        let frequents: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !reprendre.iter().any(|(r, _)| r.cle.as_deref() == Some(it.cible.as_str()))).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it)), *n)).collect();
+        let mut frequents: Vec<(Res, u32)> = self.s.epingles.iter().map(|r| (en_grand(r.clone()), 0)).collect();
+        let pris = |c: &str| frequents.iter().any(|(r, _)| r.cle.as_deref() == Some(c)) || reprendre.iter().any(|(r, _)| r.cle.as_deref() == Some(c));
+        let autres: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !pris(&it.cible)).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it)), *n)).collect();
+        frequents.extend(autres);
 
         // Projets : les derniers ouverts par « d », complétés par ceux du dossier de dev.
         let mut noms: Vec<(String, Option<u64>)> = usage.iter().filter_map(|(k, &(_, t))| k.strip_prefix("dev:").map(|n| (n.to_string(), Some(t)))).collect();
@@ -171,8 +162,8 @@ impl App {
         p
     }
 
-    /// Icône d'un résultat (texture chargée, sinon icône du socle).
-    fn icone_de(&self, ui: &Ui, r: &Res, rc: Rect, p: &Palette) {
+    /// Icône d'un résultat (texture chargée, sinon carré coloré de la maquette).
+    fn icone_de(&self, ui: &Ui, r: &Res, rc: Rect, _p: &Palette) {
         match r.img.as_ref().and_then(|k| self.icones.get(k)).and_then(|t| t.as_ref()) {
             Some(t) => {
                 // garde les proportions (jaquette 2:3 dans une case carrée)
@@ -181,8 +172,22 @@ impl App {
                 let r = Rect::from_center_size(rc.center(), vec2(w as f32 * k, h as f32 * k));
                 egui::Image::new((t.id(), r.size())).corner_radius(cr(3.0)).paint_at(ui, r);
             }
-            None => socle::icons::paint(ui.painter(), rc.shrink(rc.width() * 0.15), icone(r.ico), p.muted),
+            None => {
+                let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre);
+                tuile(ui, rc, couleur_de(nom), icone_de_nom(nom).unwrap_or(icone(r.ico)));
+            }
         }
+    }
+
+    /// Clic droit sur une carte ou une tuile : épingler / désépingler.
+    fn menu_epingle(&self, rep: &egui::Response, r: &Res, choix: &mut Option<Res>) {
+        let epingle = self.epingle(r).is_some();
+        rep.context_menu(|ui| {
+            if ui.button(if epingle { tr!("Désépingler") } else { tr!("Épingler") }).clicked() {
+                *choix = Some(r.clone());
+                ui.close();
+            }
+        });
     }
 
     /// Panneau de verre (zone déclarée au socle + liseré), ou surface du thème sans image.
@@ -196,13 +201,25 @@ impl App {
         }
     }
 
-    /// Pastille de verre (projet, action) : icône en accent puis nom. Renvoie la réponse.
-    fn pastille(&self, ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, ic: Icon, nom: &str, p: &Palette, choisie: bool) -> egui::Response {
+    /// Pastille de verre (maquette B) : icône en accent (ou point de couleur d'un projet) puis
+    /// nom. Renvoie la réponse.
+    fn pastille(&self, ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, ic: Result<Icon, Color32>, nom: &str, p: &Palette, choisie: bool) -> egui::Response {
         self.plaque(ui, r, r.height() / 2.0, p);
         let rep = ui.interact(r, ui.scope_id().with(id), Sense::click());
         anim::fond(ui, r.shrink(1.0), &rep, choisie, p.hover_bg, p.sel_bg, cr(r.height() / 2.0));
-        socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(16.0, 16.0)), ic, p.accent);
-        ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, nom, FontId::proportional(14.0), p.text);
+        let x = match ic {
+            Ok(ic) => {
+                socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(16.0, 16.0)), ic, p.accent);
+                38.0
+            }
+            Err(c) => {
+                ui.painter().circle_filled(pos2(r.left() + 20.0, r.center().y), 6.0, c);
+                34.0
+            }
+        };
+        if !nom.is_empty() {
+            ui.painter().text(pos2(r.left() + x, r.center().y), Align2::LEFT_CENTER, nom, FontId::proportional(14.0), p.text);
+        }
         rep
     }
 
@@ -244,24 +261,51 @@ impl App {
 
         let sr = Rect::from_min_size(pos2(lx, s.top() + 156.0), vec2(620.0, 56.0));
         self.plaque(ui, sr, 28.0, &p);
-        self.dessiner_champ(ui, sr.shrink2(vec2(4.0, 0.0)), 17.0);
+        let k = format!("Alt {}", tr!("Espace"));
+        let kw = largeur_touche(ui.painter(), &k);
+        touche(ui.painter(), pos2(sr.right() - 34.0 - kw, sr.center().y - 9.0), &k, &p);
+        self.dessiner_champ(ui, Rect::from_min_max(sr.min, pos2(sr.right() - 34.0 - kw, sr.bottom())), 16.0);
         if let Some((m, err)) = &self.msg {
             socle::ui::paint_text_left(ui, Rect::from_min_size(pos2(lx, sr.bottom() + 6.0), vec2(620.0, 22.0)), lx + 24.0, m, FontId::proportional(13.0), if *err { p.del } else { p.accent }, 600.0);
         }
 
-        if let Some(b) = self.bilan.as_ref().map(|b| b.0.clone()).filter(|b| !b.is_empty()) {
+        if let Some(b) = self.bilan.as_ref().map(|b| b.0.clone()).filter(|b| !b.texte().is_empty()) {
             let carte = Rect::from_min_size(pos2(rx - 430.0, s.top() + 40.0), vec2(430.0, 92.0));
             self.plaque(ui, carte, 18.0, &p);
-            let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text(tr!("Ouvrir Bilan"));
+            let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text("Bilan");
             anim::fond(ui, carte.shrink(1.0), &rep, false, p.hover_bg, p.sel_bg, cr(18.0));
-            socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(carte.left() + 30.0, carte.top() + 30.0), vec2(16.0, 16.0)), Icon::Chart, p.accent);
-            ui.painter().text(pos2(carte.left() + 46.0, carte.top() + 30.0), Align2::LEFT_CENTER, "BILAN", gras(11.5), p.muted);
-            let g = ui.painter().layout(b, gras(18.0), p.text, carte.width() - 44.0);
-            ui.painter().galley(pos2(carte.left() + 22.0, carte.top() + 48.0), g, p.text);
+            match b.chiffres {
+                // maquette B : écran et jeu du jour (jauge sur 8 h au moins), commits de la semaine ;
+                // une case absente si Bilan ne la donne pas
+                Some(c) => {
+                    let echelle = c[0].unwrap_or(0).max(c[1].unwrap_or(0)).max(480) as f32;
+                    let cases = [(c[0], tr!("écran"), true), (c[1], tr!("jeu"), true), (c[2], tr!("commits · semaine"), false)];
+                    for (i, (m, l, jauge)) in cases.into_iter().filter(|x| x.0.is_some()).enumerate() {
+                        let m = m.unwrap_or(0);
+                        let x = carte.left() + 22.0 + i as f32 * 138.0;
+                        let v = if jauge { duree(m) } else { m.to_string() };
+                        ui.painter().text(pos2(x, carte.top() + 32.0), Align2::LEFT_CENTER, v, fort(24.0), p.text);
+                        ui.painter().text(pos2(x, carte.top() + 58.0), Align2::LEFT_CENTER, l, FontId::proportional(12.0), p.muted);
+                        if jauge {
+                            let barre = Rect::from_min_size(pos2(x, carte.top() + 72.0), vec2(112.0, 5.0));
+                            ui.painter().rect_filled(barre, cr(3.0), p.soft);
+                            let part = (m as f32 / echelle).clamp(0.0, 1.0);
+                            if part > 0.0 {
+                                ui.painter().rect_filled(Rect::from_min_size(barre.min, vec2((112.0 * part).max(5.0), 5.0)), cr(3.0), p.accent);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(carte.left() + 30.0, carte.top() + 30.0), vec2(16.0, 16.0)), Icon::Chart, p.accent);
+                    let g = ui.painter().layout(b.texte(), gras(18.0), p.text, carte.width() - 44.0);
+                    ui.painter().galley(pos2(carte.left() + 22.0, carte.top() + 48.0), g, p.text);
+                }
+            }
             if rep.clicked()
                 && let Some(exe) = &self.d.apps.bilan
             {
-                let r = Res::new(Ico::Jauge, tr!("Ouvrir Bilan"), "", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
+                let r = Res::new(Ico::Jauge, "Bilan", "", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
                 self.lancer(r);
                 return;
             }
@@ -269,23 +313,28 @@ impl App {
 
         let Some(v) = self.vitrine.take() else { return };
         let mut lancer = None;
+        let mut epingler = None;
 
         // --- Bas : projets à gauche, actions et « Apparence » à droite (pastilles de verre) ---
         let by = s.bottom() - 120.0;
         let mut ax = rx;
         let mut fin_actions = rx;
-        let app_g = ui.painter().layout_no_wrap(tr!("Apparence").to_string(), FontId::proportional(14.0), p.text).size().x;
-        let r_app = Rect::from_min_size(pos2(ax - app_g - 56.0, by + 18.0), vec2(app_g + 56.0, 40.0));
-        if self.pastille(ui, r_app, "apparence", Icon::Image, tr!("Apparence"), &p, self.apparence).clicked() {
+        // réglages : bouton rond (icône + infobulle)
+        let r_app = Rect::from_min_size(pos2(ax - 40.0, by + 18.0), vec2(40.0, 40.0));
+        self.plaque(ui, r_app, 20.0, &p);
+        let rep_app = ui.interact(r_app, ui.scope_id().with("apparence"), Sense::click()).on_hover_text(tr!("Réglages"));
+        anim::fond(ui, r_app.shrink(1.0), &rep_app, self.apparence, p.hover_bg, p.sel_bg, cr(20.0));
+        socle::icons::paint(ui.painter(), Rect::from_center_size(r_app.center(), vec2(16.0, 16.0)), Icon::Settings, p.accent);
+        if rep_app.clicked() {
             self.apparence = !self.apparence;
         }
         ax = r_app.left() - 10.0;
         for (i, r) in v.actions.iter().enumerate().rev() {
-            let w = ui.painter().layout_no_wrap(r.titre.clone(), FontId::proportional(14.0), p.text).size().x + 56.0;
+            let w = ui.painter().layout_no_wrap(r.titre.clone(), FontId::proportional(14.0), p.text).size().x + 54.0;
             let rc = Rect::from_min_size(pos2(ax - w, by + 18.0), vec2(w, 40.0));
             let confirme = r.cle.is_some() && self.confirm_clic == r.cle;
             let ic = if r.ico == Ico::Jeu { Icon::Gamepad } else if r.cle.as_deref() == Some("cmd:Veille") { Icon::Sleep } else { Icon::Shield };
-            if self.pastille(ui, rc, ("action", i), ic, &r.titre, &p, confirme).on_hover_text(r.sous.as_str()).clicked() {
+            if self.pastille(ui, rc, ("action", i), Ok(ic), &r.titre, &p, confirme).on_hover_text(r.sous.as_str()).clicked() {
                 lancer = Some(r.clone());
             }
             ax = rc.left() - 10.0;
@@ -296,7 +345,7 @@ impl App {
         }
         let mut x = lx;
         for (i, (nom, r, quand)) in v.projets.iter().enumerate() {
-            let w = ui.painter().layout_no_wrap(nom.clone(), FontId::proportional(14.0), p.text).size().x + 56.0;
+            let w = ui.painter().layout_no_wrap(nom.clone(), FontId::proportional(14.0), p.text).size().x + 48.0;
             if x + w > fin_actions - 24.0 {
                 break;
             }
@@ -305,7 +354,9 @@ impl App {
                 Some(t) => format!("{} · {}", r.titre, depuis(*t)),
                 None => r.titre.clone(),
             };
-            if self.pastille(ui, rc, ("projet", i), Icon::Code, nom, &p, false).on_hover_text(bulle).clicked() {
+            let rep = self.pastille(ui, rc, ("projet", i), Err(couleur_de(nom)), nom, &p, false).on_hover_text(bulle);
+            self.menu_epingle(&rep, r, &mut epingler);
+            if rep.clicked() {
                 lancer = Some(r.clone());
             }
             x = rc.right() + 10.0;
@@ -322,8 +373,8 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(inner.width() - 12.0);
                     self.hab.reglages(ui);
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new(tr!("La barre montre le fond comme à travers une vitre ; l'accueil peut avoir son propre fond (« Fond propre à cette vue »).")).color(p.muted).size(12.0));
+                    ui.add_space(14.0);
+                    self.reglage_raccourci(ui);
                 });
             });
         } else if !self.vide() {
@@ -353,12 +404,17 @@ impl App {
                 let cw = (panneau.width() - 20.0) / 4.0;
                 for (i, (r, n)) in v.frequents.iter().take(8).enumerate() {
                     let cell = Rect::from_min_size(pos2(panneau.left() + 10.0 + (i % 4) as f32 * cw, panneau.top() + 12.0 + (i / 4) as f32 * 122.0), vec2(cw, 116.0));
-                    let rep = ui.interact(cell, ui.scope_id().with(("freq", i)), Sense::click()).on_hover_text(tr!("{n} fois", n = n));
+                    let rep = ui.interact(cell, ui.scope_id().with(("freq", i)), Sense::click());
+                    let rep = if *n > 0 { rep.on_hover_text(tr!("{n} fois", n = n)) } else { rep };
+                    self.menu_epingle(&rep, r, &mut epingler);
                     anim::fond(ui, cell.shrink(4.0), &rep, false, p.hover_bg, p.sel_bg, cr(16.0));
                     let lift = anim::soulever(ui, &rep, 3.0);
                     self.icone_de(ui, r, Rect::from_center_size(pos2(cell.center().x, cell.top() + 46.0 + lift), vec2(56.0, 56.0)), &p);
                     let g = socle::ui::trunc(ui, &r.titre, FontId::proportional(13.0), p.text, cw - 12.0);
                     ui.painter().galley(pos2(cell.center().x - g.size().x / 2.0, cell.top() + 94.0 - g.size().y / 2.0), g, p.text);
+                    if *n == 0 {
+                        socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(cell.right() - 14.0, cell.top() + 14.0), vec2(11.0, 11.0)), Icon::Pin, p.muted);
+                    }
                     if rep.clicked() {
                         lancer = Some(r.clone());
                     }
@@ -366,13 +422,11 @@ impl App {
             }
             // Reprendre : grandes cartes (jaquette du jeu, ou icône de l'app sur du verre)
             section(ui, pos2(lx, haut), tr!("Reprendre"));
-            if v.reprendre.is_empty() {
-                ui.painter().text(pos2(lx, haut + 30.0), Align2::LEFT_TOP, tr!("Rien encore : ce que tu lances apparaîtra ici."), FontId::proportional(14.0), sur_fond);
-            }
             let place = ((gx - 24.0 - lx + 16.0) / 176.0).floor().max(1.0) as usize;
             for (i, (r, quand)) in v.reprendre.iter().take(place).enumerate() {
                 let base = Rect::from_min_size(pos2(lx + i as f32 * 176.0, haut + 18.0), vec2(160.0, 240.0));
                 let rep = ui.interact(base, ui.scope_id().with(("reprendre", i)), Sense::click()).on_hover_text(r.sous.as_str());
+                self.menu_epingle(&rep, r, &mut epingler);
                 let lift = anim::soulever(ui, &rep, 6.0);
                 let c = base.translate(vec2(0.0, lift));
                 let texture = r.img.as_ref().and_then(|k| self.icones.get(k)).and_then(|t| t.as_ref());
@@ -401,6 +455,9 @@ impl App {
         }
 
         self.vitrine = Some(v);
+        if let Some(r) = epingler {
+            self.basculer_epingle(&r);
+        }
         if let Some(r) = lancer {
             self.lancer(r);
         }

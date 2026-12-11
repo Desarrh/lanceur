@@ -1,8 +1,10 @@
 //! État et dessin de la barre. Le dessin renvoie des actions, exécutées ensuite sur un thread.
+use crate::capture::Capture;
 use crate::integr;
 use crate::moteur::{self, Action, Appris, Apps, Ico, Req, Res, Sys};
 use crate::sources::{self, Fichiers, Item};
 use egui::{Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+use socle::theme::fond::{Cadrage, Calques, Fond, Source, Teintes};
 use socle::theme::{Apparence, Habillage, ModeAccent};
 use serde::{Deserialize, Serialize};
 use socle::tr;
@@ -19,15 +21,36 @@ const EN: &str = include_str!("../lang/en.txt");
 pub fn langue(choix: &str) {
     socle::i18n::init(&[("en", EN)], choix);
 }
+/// Mesures de la maquette A (points) : barre de 700, coins de 20, champ de 64, lignes de 54
+/// (actions : 44) espacées de 2, sections, pied de 40, préfixes 16 sous la barre.
 pub const LARGEUR: f32 = 700.0;
+/// Bureau visible autour de la barre (son ombre) ; en bas, la rangée des préfixes.
+pub const MARGE: f32 = 32.0;
+pub const MARGE_BAS: f32 = 80.0;
+const RAYON: f32 = 20.0;
 const CHAMP: f32 = 64.0;
-const LIGNE: f32 = 48.0;
-const LIGNE_CALC: f32 = 66.0;
-const SECTION: f32 = 26.0;
-const PUCES: f32 = 46.0;
+const LIGNE: f32 = 56.0;
+const LIGNE_ACTION: f32 = 46.0;
+const LIGNE_CALC: f32 = 68.0;
+const SECTION_1: f32 = 30.0;
+const SECTION: f32 = 20.0;
+const BAS_LISTE: f32 = 18.0;
+const BILAN: f32 = 30.0;
 const PIED: f32 = 40.0;
 /// Hauteur maximale de la liste (au-delà : défilement qui suit la sélection).
 const LISTE_MAX: f32 = 470.0;
+
+/// Fenêtre de la barre la plus haute (points) : la capture du bureau la couvre.
+pub fn fenetre_max() -> (f32, f32) {
+    (LARGEUR + 2.0 * MARGE, MARGE + CHAMP + BILAN + LISTE_MAX + BAS_LISTE + PIED + MARGE_BAS)
+}
+
+/// Raccourci de l'accueil par défaut (libre sur Windows 11 : vérifié par `RegisterHotKey`).
+pub const RACCOURCI_ACCUEIL: &str = "Alt+Maj+Espace";
+
+fn raccourci_defaut() -> String {
+    RACCOURCI_ACCUEIL.into()
+}
 
 #[path = "accueil.rs"]
 mod accueil;
@@ -143,13 +166,19 @@ pub struct Settings {
     /// Fond, accent, animations (socle).
     #[serde(default = "apparence_defaut")]
     pub apparence: Apparence,
+    /// Résultats épinglés (barre vide, accueil), dans l'ordre où ils ont été épinglés.
+    #[serde(default)]
+    pub epingles: Vec<Res>,
+    /// Raccourci global qui ouvre l'accueil directement (vide = aucun).
+    #[serde(default = "raccourci_defaut")]
+    pub raccourci_accueil: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], raccourci_accueil: raccourci_defaut() }
     }
 }
 
@@ -171,6 +200,9 @@ pub struct Donnees {
 }
 
 pub fn charger(reseau: bool) -> Donnees {
+    if let Some(d) = donnees_test() {
+        return d;
+    }
     let items = sources::items();
     let mut index = socle::fuzzy::Index::new();
     for it in &items {
@@ -179,7 +211,73 @@ pub fn charger(reseau: bool) -> Donnees {
     Donnees { items, index, projets: sources::projets(), apps: integr::detecter(), taux: integr::taux(reseau) }
 }
 
+/// Mode test : `LANCEUR_DONNEES=<fichier.json>` (`items`, `projets`) remplace les apps, jeux,
+/// projets et fichiers de la machine : captures sans aucune donnée réelle.
+fn donnees_test() -> Option<Donnees> {
+    #[derive(Deserialize)]
+    struct T {
+        items: Vec<Item>,
+        projets: Vec<std::path::PathBuf>,
+    }
+    let f = std::env::var_os("LANCEUR_DONNEES").filter(|_| socle::testmode::enabled())?;
+    let t: T = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
+    let mut index = socle::fuzzy::Index::new();
+    for it in &t.items {
+        index.push(&it.nom, 0);
+    }
+    let x = |n: &str| Some(std::path::PathBuf::from(format!("{n}.exe")));
+    let apps = Apps { code: x("Code"), wt: x("wt"), tube: x("Tube"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
+    Some(Donnees { items: t.items, index, projets: t.projets, apps, taux: Default::default() })
+}
+
+/// Clé d'un verre préparé à partir de la capture : refait quand l'un de ces réglages change.
+#[derive(Clone, Debug, PartialEq)]
+struct CleVerre {
+    accueil: bool,
+    capture: u64,
+    fond: Fond,
+    teintes: Teintes,
+}
+
+enum MsgVerre {
+    Calques(CleVerre, Calques),
+    /// Écran entier réduit au quart (accueil), pour la capture n.
+    Ecran(u64, Arc<image::RgbaImage>),
+}
+
+/// Copie des calques (le socle les prend par valeur).
+fn copie(c: &Calques) -> Calques {
+    Calques { w: c.w, h: c.h, base: c.base.clone(), bw: c.bw, bh: c.bh, verre: c.verre.clone(), vw: c.vw, vh: c.vh, accent: c.accent, texte_lisible_sur_base: c.texte_lisible_sur_base, verre_lisible: c.verre_lisible, voile_min: c.voile_min, chemin: None }
+}
+
+/// Minutes en « 5 h 12 » ou « 52 min ».
+pub fn duree(m: u32) -> String {
+    if m >= 60 { format!("{} h {:02}", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+/// Bilan du jour : chiffres de `--chiffres` (écran et jeu en minutes, commits de la semaine) ou,
+/// à défaut, la ligne de `--resume`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bilan {
+    ligne: String,
+    chiffres: Option<[Option<u32>; 3]>,
+}
+
+impl Bilan {
+    fn texte(&self) -> String {
+        match self.chiffres {
+            Some(c) => {
+                let mut v: Vec<String> = [tr!("écran"), tr!("jeu")].iter().zip(c).filter_map(|(l, m)| m.map(|m| format!("{l} {}", duree(m)))).collect();
+                v.extend(c[2].map(|n| tr!("{n} commits", n = n)));
+                v.join(" · ")
+            }
+            None => self.ligne.clone(),
+        }
+    }
+}
+
 enum Evt {
+    BilanChiffres(Option<[Option<u32>; 3]>),
     Donnees(Arc<Donnees>),
     Fichiers(Arc<Fichiers>, Option<std::time::SystemTime>),
     Async(Req, Vec<Res>),
@@ -223,8 +321,8 @@ pub struct App {
     /// Icônes Windows et jaquettes : clé `Res::img` → texture (None = en cours ou introuvable).
     icones: HashMap<String, Option<egui::TextureHandle>>,
     tx_ico: Sender<String>,
-    /// Résumé de Bilan (barre vide), avec son heure.
-    bilan: Option<(String, Instant)>,
+    /// Bilan du jour (barre vide, accueil), avec son heure.
+    bilan: Option<(Bilan, Instant)>,
     /// Fond d'image, verre, accent (socle).
     pub hab: Habillage,
     /// Accueil plein écran affiché (sinon la barre).
@@ -238,6 +336,26 @@ pub struct App {
     vitrine: Option<accueil::Vitrine>,
     /// Accueil : action à confirmer par un 2e clic (sa clé).
     confirm_clic: Option<String>,
+    /// Bureau net derrière la fenêtre de la barre (taille maximale), et l'écran entier réduit au
+    /// quart (accueil). Jamais écrits sur disque.
+    net: Option<Arc<Capture>>,
+    ecran4: Option<Arc<image::RgbaImage>>,
+    capture_n: u64,
+    verre_barre: Option<(CleVerre, Arc<Calques>)>,
+    verre_accueil: Option<(CleVerre, Arc<Calques>)>,
+    verre_en_cours: Vec<CleVerre>,
+    /// Verre actuellement imposé au socle (palette translucide, composition de l'accueil).
+    impose: Option<CleVerre>,
+    tx_verre: Sender<MsgVerre>,
+    rx_verre: Receiver<MsgVerre>,
+    /// Barre dans la fenêtre, en pixels physiques : x0, y0, x1, y1, rayon.
+    barre_px: [i32; 5],
+    /// Ombre de la barre (opacité par pixel), pour cette taille de fenêtre et cette barre.
+    ombre: Option<((usize, usize, [i32; 5]), Vec<u8>)>,
+    /// Raccourci de l'accueil demandé au thread du fond (lu par la boucle principale).
+    pub raccourci_change: Option<String>,
+    /// Zoom d'egui pour la barre (1 ; échelle imposée en mode test).
+    pub zoom_barre: f32,
 }
 
 impl App {
@@ -245,17 +363,12 @@ impl App {
         socle::theme::install_fonts_with(ctx, socle::theme::FontOptions { bold: true, ..Default::default() });
         let mut hab = Habillage::new(ctx, socle::theme::identite::LANCEUR, s.apparence.clone(), socle::theme::system_dark(ctx));
         if socle::testmode::enabled() {
+            // Captures : `LANCEUR_FOND` (image fournie avec Windows) tient lieu d'écran derrière la fenêtre.
             hab.set_dossier_cache("LanceurTest");
-            // Captures : une image fournie avec Windows plutôt que le fond de l'utilisateur.
-            if let Some(f) = std::env::var_os("LANCEUR_FOND") {
-                let mut fond = (socle::theme::identite::LANCEUR.perso.fond)();
-                fond.source = socle::theme::fond::Source::Image { chemin: f.into() };
-                hab.set_fond(ctx, fond);
-                let _ = hab.modifie(); // jamais enregistré
-            }
         }
         let pal = *hab.palette();
         let (tx, rx) = channel();
+        let (tx_verre, rx_verre) = channel();
         // Un seul thread pour les icônes (COM, cache disque des jaquettes) : rien ne bloque l'interface.
         let (tx_ico, rx_ico) = channel::<String>();
         {
@@ -308,6 +421,19 @@ impl App {
             affiche: 0,
             vitrine: None,
             confirm_clic: None,
+            net: None,
+            ecran4: None,
+            capture_n: 0,
+            verre_barre: None,
+            verre_accueil: None,
+            verre_en_cours: vec![],
+            impose: None,
+            tx_verre,
+            rx_verre,
+            barre_px: [0; 5],
+            ombre: None,
+            raccourci_change: None,
+            zoom_barre: 1.0,
         };
         app.charger_fichiers();
         app.recharger(); // taux de change du jour, en fond
@@ -336,6 +462,9 @@ impl App {
 
     /// Index des fichiers : celui de l'Explorateur s'il existe (relu s'il a changé), sinon parcours à nous.
     fn charger_fichiers(&mut self) {
+        if socle::testmode::enabled() && std::env::var_os("LANCEUR_DONNEES").is_some() {
+            return; // captures : aucun fichier de la machine
+        }
         let f = sources::index_explorateur();
         let date = f.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
         if self.fichiers.is_some() && (date.is_none() || date == self.fichiers_date) {
@@ -360,12 +489,20 @@ impl App {
         self.q.clear();
         self.prefixe = None;
         if socle::testmode::enabled() {
-            // Captures : un résumé de test, jamais l'activité réelle.
-            self.bilan = std::env::var("LANCEUR_BILAN").ok().map(|b| (b, Instant::now()));
-        } else if self.d.apps.bilan_resume && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
-            self.bilan = Some((String::new(), Instant::now()));
+            // Captures : des valeurs de test (`ecran=312;concentre=220;jeu=65` ou une ligne), jamais l'activité réelle.
+            self.bilan = std::env::var("LANCEUR_BILAN").ok().map(|b| {
+                let c = integr::lire_chiffres(&b);
+                let chiffres = c.iter().any(Option::is_some).then_some(c);
+                (Bilan { ligne: if chiffres.is_some() { String::new() } else { b }, chiffres }, Instant::now())
+            });
+        } else if (self.d.apps.bilan_resume || self.d.apps.bilan_chiffres) && self.bilan.as_ref().is_none_or(|b| b.1.elapsed() > Duration::from_secs(600)) {
+            self.bilan = Some((Bilan::default(), Instant::now()));
             let apps = self.d.apps.clone();
-            self.fond(move || Evt::Async(Req::Bilan, integr::faire(&Req::Bilan, &apps)));
+            if apps.bilan_chiffres {
+                self.fond(move || Evt::BilanChiffres(integr::bilan_chiffres(&apps)));
+            } else {
+                self.fond(move || Evt::Async(Req::Bilan, integr::faire(&Req::Bilan, &apps)));
+            }
         }
         self.sel = sel.filter(|s| s.chars().count() <= 20_000);
         self.asyncs.clear();
@@ -426,28 +563,74 @@ impl App {
         v
     }
 
+    /// Lignes et leur pas (hauteur + 2 points d'écart) : sections, résultats (actions plus basses).
     fn lignes(&self) -> Vec<(Ligne, f32)> {
         let mut v = vec![];
         let mut sec = "";
         for (i, r) in self.res.iter().enumerate() {
             let s = section(r);
             if s != sec {
-                v.push((Ligne::Section(s.to_string()), SECTION));
+                v.push((Ligne::Section(s.to_string()), if v.is_empty() { SECTION_1 } else { SECTION }));
                 sec = s;
             }
-            v.push((Ligne::Res(i), if r.ico == Ico::Calc && !self.vide() { LIGNE_CALC } else { LIGNE }));
+            let h = if r.ico == Ico::Calc && !self.vide() {
+                LIGNE_CALC
+            } else if style_action(r) {
+                LIGNE_ACTION
+            } else {
+                LIGNE
+            };
+            v.push((Ligne::Res(i), h));
         }
         v
     }
 
-    fn bilan_ligne(&self) -> Option<&str> {
-        self.bilan.as_ref().map(|b| b.0.as_str()).filter(|s| !s.is_empty() && self.vide())
+    /// Épinglé (même clé, ou même titre et même action).
+    fn epingle(&self, r: &Res) -> Option<usize> {
+        self.s.epingles.iter().position(|e| match (&e.cle, &r.cle) {
+            (Some(a), Some(b)) => a == b && (e.action == r.action || !a.starts_with("dev:")),
+            _ => e.titre == r.titre && e.action == r.action,
+        })
     }
 
+    /// Épingle ou désépingle un résultat (clic droit, Ctrl+P). L'ordre d'épinglage est gardé.
+    fn basculer_epingle(&mut self, r: &Res) {
+        if matches!(r.action, Action::Rien) || r.cle.as_deref() == Some("maj") {
+            return;
+        }
+        match self.epingle(r) {
+            Some(i) => {
+                self.s.epingles.remove(i);
+                self.msg = Some((tr!("Désépinglé : {t}", t = r.titre), false));
+            }
+            None => {
+                let mut e = r.clone();
+                e.section = None;
+                // images à la taille de la barre (l'accueil les agrandit lui-même)
+                e.img = e.img.map(|k| k.replacen("J:", "j:", 1).replacen("P:", "p:", 1));
+                self.s.epingles.push(e);
+                self.msg = Some((tr!("Épinglé : {t}", t = r.titre), false));
+            }
+        }
+        self.saver.touch();
+        self.vitrine = None;
+        self.calculer();
+    }
+
+    fn bilan_ligne(&self) -> Option<String> {
+        self.bilan.as_ref().map(|b| b.0.texte()).filter(|s| !s.is_empty() && self.vide())
+    }
+
+    /// Hauteur de la barre (points) : champ, Bilan si la barre est vide, liste, pied.
     pub fn hauteur(&self) -> f32 {
         let liste: f32 = self.lignes().iter().map(|x| x.1).sum::<f32>().min(LISTE_MAX);
-        let puces = if self.vide() { PUCES + if self.bilan_ligne().is_some() { 26.0 } else { 0.0 } } else { 0.0 };
-        CHAMP + puces + if liste > 0.0 { liste + 8.0 } else { 0.0 } + PIED
+        let bilan = if self.bilan_ligne().is_some() { BILAN } else { 0.0 };
+        CHAMP + bilan + if liste > 0.0 { liste + BAS_LISTE } else { 0.0 } + PIED
+    }
+
+    /// Taille de la fenêtre de la barre (points) : la barre, le bureau autour, les préfixes dessous.
+    pub fn taille_fenetre(&self) -> (f32, f32) {
+        (LARGEUR + 2.0 * MARGE, MARGE + self.hauteur() + MARGE_BAS)
     }
 
     fn calculer(&mut self) {
@@ -475,6 +658,16 @@ impl App {
                 res.push(Res::new(Ico::Commande, c.label, tr!("Lanceur · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
         }
+        // Barre vide : les épinglés d'abord (sans doublon dans les récents).
+        if self.vide() && self.sel.is_none() && !self.s.epingles.is_empty() {
+            let ep = self.s.epingles.clone();
+            res.retain(|r| r.section.as_deref() == Some(tr!("Dernière action")) || self.epingle(r).is_none());
+            let sec = tr!("Épinglés").to_string();
+            for (k, mut r) in ep.into_iter().enumerate() {
+                r.section = Some(sec.clone());
+                res.insert(k, r);
+            }
+        }
         // Regroupe par section, dans l'ordre de première apparition (le meilleur reste en tête).
         let mut ordre: Vec<String> = vec![];
         for r in &res {
@@ -485,7 +678,7 @@ impl App {
         }
         res.sort_by_key(|r| ordre.iter().position(|s| s == section(r)));
         if self.vide() && let Some(m) = &self.maj {
-            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour le Lanceur ({v})", v = m.version), tr!("Entrée : installe et relance"), Action::Rien).cle("maj"));
+            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour le Lanceur ({v})", v = m.version), "", Action::Rien).cle("maj"));
         }
         let texte = self.texte();
         if self.q_calc.as_deref() != Some(texte.as_str()) {
@@ -587,9 +780,19 @@ impl App {
                     self.en_cours.retain(|k| !matches!(k, Req::Fichiers(_)));
                     changer = true;
                 }
+                Evt::BilanChiffres(Some(c)) => {
+                    self.bilan = Some((Bilan { ligne: String::new(), chiffres: Some(c) }, Instant::now()));
+                }
+                Evt::BilanChiffres(None) => {
+                    // `--chiffres` muet : la ligne de `--resume`, comme avant.
+                    let apps = self.d.apps.clone();
+                    if apps.bilan_resume {
+                        self.fond(move || Evt::Async(Req::Bilan, integr::faire(&Req::Bilan, &apps)));
+                    }
+                }
                 Evt::Async(Req::Bilan, v) if self.vide() || !self.asyncs.contains_key(&Req::Bilan) => {
                     let l = v.first().filter(|r| matches!(r.action, Action::Copier(_))).map(|r| r.titre.clone()).unwrap_or_default();
-                    self.bilan = Some((l, Instant::now()));
+                    self.bilan = Some((Bilan { ligne: l, chiffres: None }, Instant::now()));
                     self.en_cours.remove(&Req::Bilan);
                     self.asyncs.insert(Req::Bilan, v);
                     changer = true;
@@ -644,6 +847,7 @@ impl App {
             self.affiche = 2;
         }
         self.suivre_apparence();
+        self.tenir_verre();
         if let Some(wait) = self.saver.tick(ecriture(), &self.s) {
             self.ctx.request_repaint_after(wait);
         }
@@ -830,7 +1034,7 @@ impl App {
         // Accueil sans recherche (ou réglages ouverts) : rien de caché n'est lancé au clavier.
         let n = if self.accueil && (self.apparence || self.vide()) { 0 } else { self.res.len() };
         let retour_vide = self.q.is_empty() && self.prefixe.is_some();
-        let (bas, haut, maj_entree, entree, echap, tab, retour) = self.ctx.input_mut(|i| {
+        let (bas, haut, maj_entree, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
             let maj_entree = i.consume_key(Modifiers::SHIFT, Key::Enter);
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -841,8 +1045,12 @@ impl App {
                 i.consume_key(Modifiers::NONE, Key::Escape),
                 i.consume_key(Modifiers::NONE, Key::Tab),
                 retour_vide && i.consume_key(Modifiers::NONE, Key::Backspace),
+                i.consume_key(Modifiers::COMMAND, Key::P),
             )
         });
+        if epingler && n > 0 && let Some(r) = self.res.get(self.i).cloned() {
+            self.basculer_epingle(&r);
+        }
         if bas && n > 0 {
             self.i = (self.i + 1) % n;
             self.confirm = None;
@@ -883,25 +1091,34 @@ impl App {
         }
     }
 
-    /// Icône d'un résultat : vraie icône Windows / jaquette si chargée, sinon icône du socle.
-    fn peindre_icone(&self, ui: &Ui, r: &Res, centre: egui::Pos2, actif: bool) {
+    /// Icône d'un résultat (maquette A) : vraie icône / jaquette si chargée ; projet, app ou jeu
+    /// sans icône : carré coloré de 34 ; action : carré gris de 30 avec l'icône en blanc.
+    fn peindre_icone(&self, ui: &Ui, r: &Res, centre: egui::Pos2, _actif: bool) {
         let p = &self.pal;
         if let Some([r_, g, b]) = r.couleur {
-            let rc = Rect::from_center_size(centre, vec2(26.0, 26.0));
-            ui.painter().rect_filled(rc, 6.0, Color32::from_rgb(r_, g, b));
-            ui.painter().rect_stroke(rc, 6.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+            let rc = Rect::from_center_size(centre, vec2(30.0, 30.0));
+            ui.painter().rect_filled(rc, 9.0, Color32::from_rgb(r_, g, b));
+            ui.painter().rect_stroke(rc, 9.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
             return;
         }
         if let Some(Some(t)) = r.img.as_ref().and_then(|k| self.icones.get(k)) {
             let [w, h] = t.size();
-            let taille = if h > w { vec2(26.0, 38.0) } else { vec2(26.0, 26.0) };
+            let taille = if h > w { vec2(28.0, 42.0) } else { vec2(34.0, 34.0) };
             let rc = Rect::from_center_size(centre, taille);
-            egui::Image::new((t.id(), taille)).corner_radius(if h > w { 4.0 } else { 0.0 }).paint_at(ui, rc);
+            egui::Image::new((t.id(), taille)).corner_radius(if h > w { 5.0 } else { 0.0 }).paint_at(ui, rc);
             return;
         }
-        let rc = Rect::from_center_size(centre, vec2(30.0, 30.0));
-        ui.painter().rect_filled(rc, 9.0, p.soft);
-        socle::icons::paint(ui.painter(), rc.shrink(7.0), icone(r.ico), if actif { p.accent } else { p.text });
+        if style_action(r) {
+            let rc = Rect::from_center_size(centre, vec2(30.0, 30.0));
+            let fond = if self.hab.sombre() { Color32::WHITE.gamma_multiply(0.08) } else { Color32::BLACK.gamma_multiply(0.06) };
+            ui.painter().rect_filled(rc, 9.0, fond);
+            socle::icons::paint(ui.painter(), Rect::from_center_size(centre, vec2(16.0, 16.0)), icone(r.ico), p.text);
+            return;
+        }
+        let projet = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:"));
+        let nom = projet.unwrap_or(&r.titre);
+        let ic = if projet.is_some() { socle::icons::Icon::Git } else { icone_de_nom(nom).unwrap_or(icone(r.ico)) };
+        tuile(ui, Rect::from_center_size(centre, vec2(34.0, 34.0)), couleur_de(nom), ic);
     }
 
     /// Enregistre l'apparence quand le socle dit qu'elle a changé.
@@ -912,30 +1129,256 @@ impl App {
         }
     }
 
-    /// Remplit le tampon avant le rendu d'egui. Accueil (fenêtre de la taille de l'écran) : fond et
-    /// verre du socle. Barre : le fond est préparé pour l'écran entier (à demi-taille : il est très
-    /// flou) et la barre en montre la partie qui est derrière elle, comme une vitre.
+    /// Remplit le tampon avant le rendu d'egui. Accueil : fond et verre du socle (la capture de
+    /// l'écran floutée, imposée au socle). Barre : le bureau net autour (capture), assombri par
+    /// l'ombre de la barre, et la vitre dans la barre (capture très floue et teintée ; ou l'image
+    /// choisie vue à travers ; ou la surface du thème sur fond uni).
     pub fn composer(&mut self, buf: &mut [u32], w: usize, h: usize) {
-        let v = self.vitre;
-        // (accueil pas encore agrandi : comme la barre, pour ne pas préparer un fond à la mauvaise taille)
-        if v.mw == 0 || self.accueil && (w as u32, h as u32) == (v.mw, v.mh) {
-            self.hab.composer(&self.ctx, buf, w, h);
+        if buf.len() < w * h {
             return;
         }
-        self.precharger();
-        match self.hab.calques().filter(|_| self.hab.avec_image()) {
-            Some(c) => vitre(c, buf, w, h, v),
+        let capture = self.verre_capture();
+        if self.accueil {
+            let pret = self.impose.as_ref().is_some_and(|c| c.accueil);
+            if capture && !pret {
+                buf.fill(self.hab.palette_base().clear_u32());
+            } else {
+                self.hab.composer(&self.ctx, buf, w, h);
+            }
+            return;
+        }
+        // bureau net
+        match &self.net {
+            Some(n) => {
+                let cw = (n.w as usize).min(w);
+                for y in 0..h {
+                    let d = &mut buf[y * w..(y + 1) * w];
+                    if y < n.h as usize {
+                        d[..cw].copy_from_slice(&n.px[y * n.w as usize..y * n.w as usize + cw]);
+                        d[cw..].fill(0);
+                    } else {
+                        d.fill(0);
+                    }
+                }
+            }
             None => buf.fill(self.hab.palette_base().clear_u32()),
+        }
+        // ombre portée (maquette : flou 40, décalage 18, noir 55 %)
+        let z = self.barre_px;
+        if z[2] <= z[0] || z[3] <= z[1] {
+            return;
+        }
+        let cle = (w, h, z);
+        if self.ombre.as_ref().is_none_or(|o| o.0 != cle) {
+            let ppp = self.ctx.pixels_per_point();
+            let force = if self.hab.sombre() { 0.55 } else { 0.3 };
+            self.ombre = Some((cle, masque_ombre(w, h, z, 18.0 * ppp, 20.0 * ppp, force)));
+        }
+        if let Some((_, m)) = &self.ombre {
+            for (p, &a) in buf.iter_mut().zip(m) {
+                if a > 0 {
+                    let k = 255 - a as u32;
+                    let (r, g, b) = ((*p >> 16 & 0xFF) * k / 255, (*p >> 8 & 0xFF) * k / 255, (*p & 0xFF) * k / 255);
+                    *p = r << 16 | g << 8 | b;
+                }
+            }
+        }
+        // vitre
+        if !capture {
+            self.precharger();
+        }
+        if capture {
+            let Some((_, c)) = &self.verre_barre else {
+                // pas encore prête (< 30 ms en général) : voile uni
+                let v = self.hab.palette_base().surface;
+                remplir_zone(buf, w, h, z, |_, _| (v.r() as u32) << 16 | (v.g() as u32) << 8 | v.b() as u32);
+                return;
+            };
+            let (vw, vh) = (c.vw as usize, c.vh as usize);
+            let (cw, ch) = (c.w.max(1) as usize, c.h.max(1) as usize);
+            remplir_zone(buf, w, h, z, |x, y| c.verre[(y * vh / ch).min(vh - 1) * vw + (x * vw / cw).min(vw - 1)]);
+        } else if let Some(c) = self.hab.calques().filter(|_| self.hab.avec_image()) {
+            let v = self.vitre;
+            let (ew, eh) = (v.mw.max(1) as i64, v.mh.max(1) as i64);
+            let (vw, vh) = (c.vw as i64, c.vh as i64);
+            remplir_zone(buf, w, h, z, |x, y| {
+                let sx = ((v.ox as i64 + x as i64).clamp(0, ew - 1) * vw / ew) as usize;
+                let sy = ((v.oy as i64 + y as i64).clamp(0, eh - 1) * vh / eh) as usize;
+                c.verre[sy * vw as usize + sx]
+            });
+        } else {
+            let v = self.hab.palette_base().surface;
+            remplir_zone(buf, w, h, z, |_, _| (v.r() as u32) << 16 | (v.g() as u32) << 8 | v.b() as u32);
         }
     }
 
-    /// Demande le fond de la barre (sur un thread) : au démarrage, pour qu'il soit prêt à la
-    /// première ouverture.
+    /// Le verre floute ce qu'il y a derrière la fenêtre (fond « Windows », celui par défaut). Une
+    /// image choisie se voit à travers la barre ; un fond uni donne la surface du thème.
+    fn verre_capture(&self) -> bool {
+        matches!(self.hab.fond_actif().source, Source::FondWindows) && self.net.is_some()
+    }
+
+    /// Demande le fond de l'écran (sur un thread) quand ce n'est pas la capture : au démarrage,
+    /// pour qu'il soit prêt à la première ouverture.
     pub fn precharger(&mut self) {
         let v = self.vitre;
-        if v.mw > 0 {
+        if v.mw > 0 && !matches!(self.hab.fond_actif().source, Source::FondWindows | Source::Uni) {
             self.hab.composer(&self.ctx, &mut [], v.mw.div_ceil(2) as usize, v.mh.div_ceil(2) as usize);
         }
+    }
+
+    /// Nouvelle capture du bureau derrière la fenêtre de la barre (taille maximale), prise
+    /// fenêtre cachée. Le verre de la barre se prépare aussitôt ; l'écran `ecran` (x, y, w, h)
+    /// est capturé ensuite sur un thread, la zone de la fenêtre étant reprise de cette capture-ci,
+    /// puis réduit au quart pour l'accueil.
+    /// Accueil ouvert directement (son raccourci) : l'écran entier est pris tout de suite, la
+    /// fenêtre plein écran le couvrirait.
+    pub fn poser_capture(&mut self, net: Capture, ecran: (i32, i32, u32, u32), accueil: bool) {
+        self.capture_n += 1;
+        let net = Arc::new(net);
+        self.net = Some(net.clone());
+        self.ecran4 = None;
+        self.verre_barre = None;
+        self.verre_accueil = None;
+        self.ombre = None;
+        self.preparer_verre(false);
+        let (tx, n, c) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone());
+        let deja = if accueil { crate::capture::prendre(ecran, ecran) } else { None };
+        std::thread::spawn(move || {
+            let Some(mut plein) = deja.or_else(|| crate::capture::prendre(ecran, ecran)) else { return };
+            plein.coller(&net);
+            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4))));
+            c.request_repaint();
+        });
+    }
+
+    /// Fenêtre cachée : la capture et ses verres sont oubliés.
+    pub fn oublier_capture(&mut self) {
+        self.net = None;
+        self.ecran4 = None;
+        self.verre_barre = None;
+        self.verre_accueil = None;
+        self.ombre = None;
+        if self.impose.take().is_some() {
+            self.hab.imposer_calques(&self.ctx, None);
+        }
+    }
+
+    /// Réglages du verre voulu (barre ou accueil), s'il vient de la capture.
+    fn cle_verre(&self, accueil: bool) -> Option<CleVerre> {
+        let f = self.hab.fond_actif();
+        if !matches!(f.source, Source::FondWindows) || self.net.is_none() {
+            return None;
+        }
+        let t = self.hab.teintes();
+        if accueil {
+            return Some(CleVerre { accueil, capture: self.capture_n, fond: Fond { source: Source::Uni, ..f }, teintes: t });
+        }
+        // barre (maquette A) : verre sombre presque noir et translucide ; opacité choisie tenue telle quelle
+        let sombre = self.hab.sombre();
+        let verre = if f.exact { f.verre } else if sombre { 0.82 } else { f.verre };
+        let teintes = if sombre { Teintes { verre: socle::theme::hex(0x0B0C0F), ..t } } else { t };
+        Some(CleVerre { accueil, capture: self.capture_n, fond: Fond { source: Source::Uni, flou: 0.1, voile: 0.0, verre, exact: f.exact, cadrage: Cadrage::Remplir, ancre: [0.5, 0.5] }, teintes })
+    }
+
+    /// Lance la préparation du verre voulu s'il n'est ni prêt ni en cours.
+    fn preparer_verre(&mut self, accueil: bool) {
+        let Some(cle) = self.cle_verre(accueil) else { return };
+        let pret = if accueil { &self.verre_accueil } else { &self.verre_barre };
+        if pret.as_ref().is_some_and(|(c, _)| *c == cle) || self.verre_en_cours.contains(&cle) {
+            return;
+        }
+        let (img, w, h) = if accueil {
+            let (Some(e), Some(p)) = (self.ecran4.clone(), self.vitre_ecran()) else { return };
+            // à demi-taille : 4 fois moins de travail, l'agrandissement d'un fond flou ne se voit pas
+            (Some(e), p.0.div_ceil(2), p.1.div_ceil(2))
+        } else {
+            let Some(n) = self.net.clone() else { return };
+            let (w, h) = (n.w, n.h);
+            self.verre_en_cours.push(cle.clone());
+            let (tx, c) = (self.tx_verre.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let calques = socle::theme::fond::preparer(&n.reduite(4), w, h, &cle.fond, cle.teintes);
+                if std::env::var_os("LANCEUR_MESURE").is_some() {
+                    eprintln!("verre de la barre : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                let _ = tx.send(MsgVerre::Calques(cle, calques));
+                c.request_repaint();
+            });
+            return;
+        };
+        let Some(img) = img else { return };
+        self.verre_en_cours.push(cle.clone());
+        let (tx, c) = (self.tx_verre.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let calques = socle::theme::fond::preparer(&img, w, h, &cle.fond, cle.teintes);
+            if std::env::var_os("LANCEUR_MESURE").is_some() {
+                eprintln!("verre de l'accueil : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            let _ = tx.send(MsgVerre::Calques(cle, calques));
+            c.request_repaint();
+        });
+    }
+
+    /// Taille de l'écran capturé (pixels physiques).
+    fn vitre_ecran(&self) -> Option<(u32, u32)> {
+        (self.vitre.mw > 0).then_some((self.vitre.mw, self.vitre.mh))
+    }
+
+    /// Verres reçus des threads ; impose au socle celui de la vue affichée.
+    fn suivre_verre(&mut self, msg: MsgVerre) {
+        match msg {
+            MsgVerre::Ecran(n, e) if n == self.capture_n => {
+                self.ecran4 = Some(e);
+            }
+            MsgVerre::Ecran(..) => {}
+            MsgVerre::Calques(cle, c) => {
+                self.verre_en_cours.retain(|k| *k != cle);
+                if self.cle_verre(cle.accueil).as_ref() == Some(&cle) {
+                    let v = Some((cle.clone(), Arc::new(c)));
+                    if cle.accueil {
+                        self.verre_accueil = v;
+                    } else {
+                        self.verre_barre = v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// À chaque image : verres prêts, verre à refaire si un réglage a changé, verre imposé.
+    fn tenir_verre(&mut self) {
+        while let Ok(m) = self.rx_verre.try_recv() {
+            self.suivre_verre(m);
+        }
+        if self.net.is_some() {
+            self.preparer_verre(self.accueil);
+        }
+        let voulu = if self.accueil { &self.verre_accueil } else { &self.verre_barre };
+        let voulu = voulu.as_ref().filter(|(c, _)| Some(c) == self.cle_verre(self.accueil).as_ref());
+        let cle = voulu.map(|(c, _)| c.clone());
+        if cle != self.impose {
+            let calques = voulu.map(|(_, c)| copie(c));
+            self.impose = cle;
+            self.hab.imposer_calques(&self.ctx, calques);
+            self.pal = *self.hab.palette();
+        }
+    }
+
+    /// Attend au plus `max` le verre de la barre (ouverture : la fenêtre apparaît avec son vrai
+    /// verre s'il est prêt à temps, sinon avec un voile uni remplacé dès qu'il l'est).
+    pub fn attendre_verre(&mut self, max: Duration) {
+        let fin = Instant::now() + max;
+        while self.verre_barre.is_none() && self.cle_verre(false).is_some() {
+            let reste = fin.saturating_duration_since(Instant::now());
+            match self.rx_verre.recv_timeout(reste) {
+                Ok(m) => self.suivre_verre(m),
+                Err(_) => break,
+            }
+        }
+        self.tenir_verre();
     }
 
     /// Passe à l'accueil plein écran (Alt+Espace avec la barre ouverte, bouton, commande).
@@ -972,7 +1415,7 @@ impl App {
         }
         self.accueil = false;
         self.apparence = false;
-        self.ctx.set_zoom_factor(1.0);
+        self.ctx.set_zoom_factor(self.zoom_barre);
         self.hab.vue("");
         self.q.clear();
         self.prefixe = None;
@@ -993,48 +1436,63 @@ impl App {
         self.suivre_apparence();
     }
 
-    /// Champ de recherche : loupe, puce pleine du préfixe, saisie, nom du préfixe à droite.
+    /// Champ de recherche (maquette A) : loupe en accent, préfixe en pastille ronde, saisie, la
+    /// fin du résultat choisi en grisé (Tab la complète), nom du préfixe à droite.
     fn dessiner_champ(&mut self, ui: &mut Ui, champ: Rect, taille: f32) {
         let p = self.pal;
         let cy = champ.center().y;
         socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(champ.left() + 30.0, cy), vec2(20.0, 20.0)), socle::icons::Icon::Search, p.accent);
         let mut x0 = champ.left() + 52.0;
-        let mut droite = champ.right() - 18.0;
+        let mut droite = champ.right() - 22.0;
         if let Some(pf) = self.prefixe {
             let lib = PREFIXES.iter().find(|x| x.0 == pf).map_or("", |x| x.1);
             let g = ui.painter().layout_no_wrap(pf.to_string(), gras(15.0), p.on_accent);
             let rc = Rect::from_min_size(pos2(x0, cy - 14.0), vec2((g.size().x + 18.0).max(30.0), 28.0));
-            ui.painter().rect_filled(rc, 6.0, p.accent);
+            ui.painter().add(egui::Shadow { offset: [0, 2], blur: 10, spread: 0, color: p.accent.gamma_multiply(0.5) }.as_shape(rc, egui::CornerRadius::same(14)));
+            ui.painter().rect_filled(rc, 14.0, p.accent);
             ui.painter().galley(rc.center() - g.size() / 2.0, g, p.on_accent);
             x0 = rc.right() + 10.0;
-            let r = ui.painter().text(pos2(droite - 4.0, cy), egui::Align2::RIGHT_CENTER, tr!(lib), FontId::proportional(13.0), p.muted);
+            let r = ui.painter().text(pos2(droite, cy), egui::Align2::RIGHT_CENTER, tr!(lib), FontId::proportional(13.0), p.muted);
             droite = r.left() - 12.0;
         }
         let edit_rect = Rect::from_min_max(pos2(x0, cy - taille * 0.7), pos2(droite, cy + taille * 0.7));
         let avant = self.q.clone();
         let aide = match self.prefixe {
-            Some("p") => tr!("Quel jeu ?"),
-            Some("d") => tr!("Quel projet ? (ajoute « t » terminal, « gh » GitHub)"),
-            Some("y") => tr!("Rechercher dans Tube"),
-            Some("v") => tr!("Rechercher dans Mémoire"),
-            Some("k") => tr!("Quel serveur ? nom ou :port"),
-            Some("c") => tr!("Quelle session Claude ?"),
-            Some("t") => tr!("Nouvelle tâche (demain 18h #liste !) ou recherche"),
-            Some("n") => tr!("Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence"),
-            Some(_) => tr!("Rechercher sur le web"),
-            None if self.sel.is_some() => tr!("Texte sélectionné : choisis une action, ou tape…"),
-            None => tr!("Rechercher une app, un jeu, un fichier, calculer…"),
+            Some("p") => tr!("Jeu"),
+            Some("d") => tr!("Projet"),
+            Some("k") => tr!("Serveur ou :port"),
+            Some("c") => tr!("Session"),
+            Some("t") => tr!("Tâche"),
+            Some("n") => tr!("nuit, soir, 20, +5"),
+            Some(_) => tr!("Rechercher"),
+            None if self.sel.is_some() => tr!("Texte sélectionné"),
+            None => tr!("Rechercher"),
         };
-        let resp = ui.put(
-            edit_rect,
-            egui::TextEdit::singleline(&mut self.q)
-                .id_salt("q")
-                .frame(egui::Frame::NONE)
-                .font(FontId::proportional(taille))
-                .text_color(p.text)
-                .hint_text(egui::RichText::new(aide).color(p.muted).size(taille))
-                .desired_width(edit_rect.width()),
-        );
+        let resp = ui
+            .scope(|ui| {
+                ui.visuals_mut().text_cursor.stroke = egui::Stroke::new(2.0, p.accent);
+                ui.put(
+                    edit_rect,
+                    egui::TextEdit::singleline(&mut self.q)
+                        .id_salt("q")
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .font(FontId::proportional(taille))
+                        .text_color(p.text)
+                        .hint_text(egui::RichText::new(aide).color(p.muted).size(taille))
+                        .desired_width(edit_rect.width()),
+                )
+            })
+            .inner;
+        // fin grisée du résultat choisi (ce que Tab complète)
+        if !self.q.is_empty() && resp.has_focus() && let Some(fin) = self.completion() {
+            let g = ui.painter().layout_no_wrap(self.q.clone(), FontId::proportional(taille), p.text);
+            let x = edit_rect.left() + g.size().x + 4.0;
+            if x < droite {
+                let gf = socle::ui::trunc(ui, &fin, FontId::proportional(taille), p.muted.gamma_multiply(0.6), droite - x);
+                ui.painter().galley(pos2(x, cy - gf.size().y / 2.0), gf, p.muted.gamma_multiply(0.6));
+            }
+        }
         if std::mem::take(&mut self.curseur_fin)
             && let Some(mut etat) = egui::TextEdit::load_state(ui.ctx(), resp.id)
         {
@@ -1053,8 +1511,17 @@ impl App {
         }
     }
 
+    /// Ce que Tab ajouterait à la saisie : la fin du nom du résultat choisi s'il commence par elle.
+    fn completion(&self) -> Option<String> {
+        let r = self.res.get(self.i)?;
+        let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre);
+        let q = self.q.trim_end();
+        let (nf, qf) = (nom.to_lowercase(), q.to_lowercase());
+        (nf.len() > qf.len() && nf.starts_with(&qf) && q.len() == self.q.len()).then(|| nom.chars().skip(q.chars().count()).collect())
+    }
+
     /// Liste des résultats par section, dans `zone` (défilement qui suit la ligne active).
-    /// Renvoie le résultat cliqué (et Maj).
+    /// Renvoie le résultat cliqué (et Maj). Clic droit : épingler / désépingler.
     fn dessiner_liste(&mut self, ui: &mut Ui, zone: Rect) -> Option<(usize, bool)> {
         let p = self.pal;
         let lignes = self.lignes();
@@ -1063,6 +1530,7 @@ impl App {
             return None;
         }
         let mut clic = None;
+        let mut epingler = None;
         let (mut debut_sel, mut acc) = (0.0, 0.0);
         for (l, h) in &lignes {
             if let Ligne::Res(i) = l
@@ -1077,21 +1545,27 @@ impl App {
         let decalage = (acc - zone.height()).max(0.0).min(debut_sel);
         let painter = ui.painter().with_clip_rect(zone);
         let mut yy = zone.top() - decalage;
-        let q_hl = self.q.clone();
-        for (l, h) in &lignes {
-            let row = Rect::from_min_size(pos2(zone.left() + 8.0, yy), vec2(zone.width() - 16.0, *h));
+        let projet_choisi = self.res.get(self.i).and_then(|r| r.cle.clone()).filter(|c| c.starts_with("dev:") && !style_action(&self.res[self.i]));
+        for (n, (l, h)) in lignes.iter().enumerate() {
+            let (top, h) = (yy, *h);
             yy += h;
-            if row.bottom() < zone.top() || row.top() > zone.bottom() {
+            if top + h < zone.top() || top > zone.bottom() {
                 continue;
             }
             match l {
                 Ligne::Section(s) => {
-                    let g = painter.layout_no_wrap(s.to_uppercase(), gras(10.5), p.muted);
-                    painter.galley(pos2(row.left() + 14.0, row.bottom() - g.size().y - 5.0), g, p.muted);
+                    // « ACTIONS · explorateur » : seul le nom de section en capitales
+                    let t = match s.split_once(" · ") {
+                        Some((a, b)) => format!("{} · {b}", a.to_uppercase()),
+                        None => s.to_uppercase(),
+                    };
+                    let cy = if n == 0 { top + 18.0 } else { top + 8.0 };
+                    painter.text(pos2(zone.left() + 22.0, cy), egui::Align2::LEFT_CENTER, t, gras(10.5), p.muted);
                 }
                 Ligne::Res(k) => {
                     let k = *k;
                     let r = &self.res[k];
+                    let row = Rect::from_min_size(pos2(zone.left() + 8.0, top), vec2(zone.width() - 16.0, h - 2.0));
                     let rep = ui.interact(row.intersect(zone), ui.scope_id().with(("ligne", k)), Sense::click());
                     if rep.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                         self.i = k;
@@ -1099,135 +1573,190 @@ impl App {
                     if rep.clicked() {
                         clic = Some((k, ui.input(|i| i.modifiers.shift)));
                     }
+                    let epingle = self.epingle(r).is_some();
+                    if !matches!(r.action, Action::Rien) {
+                        rep.context_menu(|ui| {
+                            let t = if epingle { tr!("Désépingler") } else { tr!("Épingler") };
+                            if ui.button(format!("{t}   Ctrl+P")).clicked() {
+                                epingler = Some(k);
+                                ui.close();
+                            }
+                        });
+                    }
                     let actif = k == self.i;
+                    let action = style_action(r);
                     if actif {
                         painter.rect_filled(row, 12.0, p.sel_bg);
-                        painter.rect_filled(Rect::from_min_size(pos2(row.left(), row.top() + 12.0), vec2(3.0, row.height() - 24.0)), 2.0, p.accent);
+                        let bh = if action { 22.0 } else { 28.0 };
+                        painter.rect_filled(Rect::from_min_size(pos2(row.left(), row.center().y - bh / 2.0), vec2(3.0, bh)), 2.0, p.accent);
+                    } else {
+                        socle::theme::anim::fond(ui, row, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(12));
                     }
-                    self.peindre_icone(ui, r, pos2(row.left() + 28.0, row.center().y), actif);
-                    let x = row.left() + 56.0;
-                    let droite = if actif { 170.0 } else { 16.0 };
+                    self.peindre_icone(ui, r, pos2(row.left() + 32.0, row.center().y), actif);
+                    let x = row.left() + 62.0;
+                    let droite = if actif { 250.0 } else if action { 90.0 } else { 16.0 };
                     let max_w = row.right() - x - droite;
-                    let calc = r.ico == Ico::Calc && *h == LIGNE_CALC;
-                    let police = if calc { FontId::proportional(26.0) } else { gras(14.5) };
-                    let g = socle::ui::highlighted(ui, &r.titre, if calc { "" } else { &q_hl }, police, p.text, p.accent, max_w);
-                    let ty = if r.sous.is_empty() { row.center().y - g.size().y / 2.0 } else { row.top() + 6.0 };
-                    let gy = g.size().y;
-                    painter.galley(pos2(x, ty), g, p.text);
+                    let calc = r.ico == Ico::Calc && h == LIGNE_CALC;
+                    let (police, dy_t, dy_s) = if calc {
+                        (FontId::proportional(26.0), -10.0, 16.0)
+                    } else if action {
+                        (FontId::proportional(14.0), -8.0, 10.0)
+                    } else {
+                        (gras(14.5), -9.0, 11.0)
+                    };
+                    let cy = row.center().y;
+                    let g = socle::ui::trunc(ui, &r.titre, police, p.text, max_w);
+                    let ty = if r.sous.is_empty() { cy } else { cy + dy_t };
+                    painter.galley(pos2(x, ty - g.size().y / 2.0), g, p.text);
                     if !r.sous.is_empty() {
                         let g = socle::ui::trunc(ui, &r.sous, FontId::proportional(12.0), p.muted, max_w);
-                        painter.galley(pos2(x, ty + gy + 1.0), g, p.muted);
+                        painter.galley(pos2(x, cy + dy_s - g.size().y / 2.0), g, p.muted);
                     }
+                    if epingle && !actif {
+                        socle::icons::paint(&painter, Rect::from_center_size(pos2(row.right() - 22.0, cy), vec2(12.0, 12.0)), socle::icons::Icon::Pin, p.muted);
+                    }
+                    // touches dessinées à droite de la ligne active : [↵] effet  [Maj ↵] effet
+                    let mut touches: Vec<(String, &str)> = vec![];
                     if actif {
-                        // Touches dessinées à droite : ↵ (ou « confirmer »), Maj ↵ si l'action secondaire existe.
-                        let confirmer = self.confirm == Some(k);
-                        let mut xr = row.right() - 14.0;
-                        let mut touche = |txt: &str, lib: &str, c: Color32| {
-                            if !lib.is_empty() {
-                                let gl = painter.layout_no_wrap(lib.to_string(), FontId::proportional(11.5), c);
-                                xr -= gl.size().x;
-                                painter.galley(pos2(xr, row.center().y - gl.size().y / 2.0), gl, c);
-                                xr -= 5.0;
-                            }
-                            xr -= accueil::touche(&painter, pos2(xr, row.center().y), txt, &p, c) + 10.0;
-                        };
-                        if confirmer {
-                            touche("↵", tr!("confirmer"), p.del);
+                        if self.confirm == Some(k) {
+                            touches.push(("↵".into(), tr!("confirmer")));
                         } else {
-                            touche("↵", "", p.muted);
+                            let projet = r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) && !action;
+                            touches.push(("↵".into(), if projet { tr!("code") } else { tr!("ouvrir") }));
                             if let Some(alt) = &r.alt {
                                 // Tâches et Pénombre : Maj+Entrée ouvre l'app, pas un dossier.
                                 let app = matches!(alt, Action::Ouvrir { cible, .. } if cible.to_lowercase().ends_with(".exe"));
-                                touche(&format!("{} ↵", tr!("Maj")), if app { tr!("ouvrir l'app") } else { tr!("dossier") }, p.muted);
+                                touches.push((format!("{} ↵", tr!("Maj")), if app { tr!("app") } else { tr!("dossier") }));
                             }
                         }
+                    } else if action && projet_choisi.is_some() && r.cle == projet_choisi {
+                        // actions du projet choisi : la touche qui fait la même chose depuis sa ligne
+                        let t = match r.ico {
+                            Ico::Code => Some("↵".to_string()),
+                            Ico::Dossier => Some(format!("{} ↵", tr!("Maj"))),
+                            _ => None,
+                        };
+                        touches.extend(t.map(|t| (t, "")));
+                    }
+                    let mut xr = row.right() - 14.0;
+                    for (t, lib) in touches.iter().rev() {
+                        if !lib.is_empty() {
+                            let gl = painter.layout_no_wrap(lib.to_string(), FontId::proportional(11.5), p.muted);
+                            xr -= gl.size().x;
+                            painter.galley(pos2(xr, cy - gl.size().y / 2.0), gl, if *lib == tr!("confirmer") { p.del } else { p.muted });
+                            xr -= 4.0;
+                        }
+                        let kw = largeur_touche(&painter, t);
+                        xr -= kw;
+                        touche(&painter, pos2(xr, cy - 9.0), t, &p);
+                        xr -= 10.0;
                     }
                 }
             }
+        }
+        if let Some(k) = epingler
+            && let Some(r) = self.res.get(k).cloned()
+        {
+            self.basculer_epingle(&r);
         }
         clic
     }
 
-    /// Barre flottante : verre sur le bureau, champ, puces des préfixes, résultats, pied.
+    /// Barre flottante (maquette A) : verre sombre posé sur le bureau avec son ombre, champ,
+    /// liste par sections, pied avec les touches ; préfixes rappelés en pastilles sous la barre.
     fn dessiner_barre(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        let plein = ui.max_rect();
-        if !self.hab.avec_image() {
-            ui.painter().rect_filled(plein, 0.0, p.surface);
-        }
+        let fen = ui.max_rect();
+        // un clic sur le bureau autour de la barre la ferme (comme un clic ailleurs)
+        let dehors = ui.interact(fen, ui.scope_id().with("dehors"), Sense::click());
+        let barre = Rect::from_min_size(fen.min + vec2(MARGE, MARGE), vec2(LARGEUR, self.hauteur()));
+        let ppp = ui.ctx().pixels_per_point();
+        let px = |v: f32| (v * ppp).round() as i32;
+        self.barre_px = [px(barre.left()), px(barre.top()), px(barre.right()), px(barre.bottom()), px(RAYON)];
+        let reflet = if !self.hab.avec_image() && !self.verre_capture() {
+            p.border
+        } else if self.hab.sombre() {
+            Color32::WHITE.gamma_multiply(0.14)
+        } else {
+            Color32::WHITE.gamma_multiply(0.75)
+        };
+        ui.painter().rect_stroke(barre, RAYON, egui::Stroke::new(1.0, reflet), egui::StrokeKind::Inside);
 
-        let champ = Rect::from_min_size(plein.min, vec2(plein.width(), CHAMP));
+        let champ = Rect::from_min_size(barre.min, vec2(barre.width(), CHAMP));
         self.dessiner_champ(ui, champ, 21.0);
         let mut y = champ.bottom();
-        ui.painter().hline(plein.x_range(), y, egui::Stroke::new(1.0, p.border));
+        ui.painter().hline(barre.left() + 1.0..=barre.right() - 1.0, y, egui::Stroke::new(1.0, p.border));
 
-        // --- Barre vide : préfixes rappelés (lettre en accent, nom ; texte cliquable) et Bilan ---
-        let mut puce_clic = None;
-        if self.vide() {
-            let mut x = plein.left() + 12.0;
-            for (t, lib, _) in self.puces() {
-                let k = ui.painter().layout_no_wrap(t.to_string(), gras(13.0), p.accent);
-                let g = ui.painter().layout_no_wrap(tr!(lib).to_string(), FontId::proportional(13.0), p.text);
-                let w = g.size().x + k.size().x + 18.0;
-                if x + w > plein.right() - 10.0 {
-                    break;
-                }
-                let rc = Rect::from_min_size(pos2(x, y + 9.0), vec2(w, 28.0));
-                let rep = ui.interact(rc, ui.scope_id().with(("puce", t)), Sense::click());
-                socle::theme::anim::fond(ui, rc, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(6));
-                let kx = rc.left() + 6.0;
-                ui.painter().galley(pos2(kx, rc.center().y - k.size().y / 2.0), k.clone(), p.accent);
-                ui.painter().galley(pos2(kx + k.size().x + 6.0, rc.center().y - g.size().y / 2.0), g, p.text);
-                if rep.clicked() {
-                    puce_clic = Some(t);
-                }
-                x += w + 6.0;
-            }
-            y += PUCES;
-            if let Some(b) = self.bilan_ligne() {
-                let rc = Rect::from_min_size(pos2(plein.left(), y), vec2(plein.width(), 26.0));
-                socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(rc.left() + 24.0, rc.center().y - 3.0), vec2(16.0, 16.0)), socle::icons::Icon::Chart, p.accent);
-                socle::ui::paint_text_left(ui, Rect::from_min_size(rc.min - vec2(0.0, 3.0), rc.size()), rc.left() + 42.0, b, FontId::proportional(12.5), p.muted, rc.width() - 60.0);
-                y += 26.0;
-            }
+        // --- Barre vide : le Bilan du jour ---
+        if let Some(b) = self.bilan_ligne() {
+            let rc = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), BILAN));
+            socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(rc.left() + 30.0, rc.center().y + 2.0), vec2(16.0, 16.0)), socle::icons::Icon::Chart, p.accent);
+            socle::ui::paint_text_left(ui, Rect::from_min_size(rc.min + vec2(0.0, 2.0), rc.size()), rc.left() + 52.0, &b, FontId::proportional(12.5), p.muted, rc.width() - 70.0);
+            y += BILAN;
         }
 
         // --- Résultats par section ---
         let total: f32 = self.lignes().iter().map(|x| x.1).sum();
-        let zone = Rect::from_min_size(pos2(plein.left(), y + 4.0), vec2(plein.width(), total.min(LISTE_MAX)));
+        let zone = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), total.min(LISTE_MAX)));
         let clic = self.dessiner_liste(ui, zone);
 
-        // --- Pied : touches, ou message ; bouton de l'accueil à droite ---
-        let pied = Rect::from_min_size(pos2(plein.left(), plein.bottom() - PIED), vec2(plein.width(), PIED));
-        ui.painter().hline(plein.x_range(), pied.top(), egui::Stroke::new(1.0, p.border));
-        let g = ui.painter().layout_no_wrap(tr!("Accueil").to_string(), gras(12.0), p.accent);
-        let bouton = Rect::from_min_size(pos2(pied.right() - g.size().x - 46.0, pied.center().y - 13.0), vec2(g.size().x + 34.0, 26.0));
-        let rep = ui.interact(bouton, ui.scope_id().with("accueil"), Sense::click()).on_hover_text(tr!("Accueil plein écran (Alt+Espace encore)"));
+        // --- Pied : touches de la maquette, ou message ; « Alt+Espace » ouvre l'accueil ---
+        let pied = Rect::from_min_size(pos2(barre.left(), barre.bottom() - PIED), vec2(barre.width(), PIED));
+        ui.painter().hline(barre.left() + 1.0..=barre.right() - 1.0, pied.top(), egui::Stroke::new(1.0, p.border));
+        let g = ui.painter().layout_no_wrap("Alt+Espace".replace("Espace", tr!("Espace")), gras(12.0), p.accent);
+        let bouton = Rect::from_min_max(pos2(pied.right() - 20.0 - g.size().x - 8.0, pied.center().y - 12.0), pos2(pied.right() - 12.0, pied.center().y + 12.0));
+        let rep = ui.interact(bouton, ui.scope_id().with("accueil"), Sense::click()).on_hover_text(tr!("Accueil"));
         socle::theme::anim::fond(ui, bouton, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(6));
-        socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(bouton.left() + 14.0, bouton.center().y), vec2(14.0, 14.0)), socle::icons::Icon::Grid, p.accent);
-        ui.painter().galley(pos2(bouton.left() + 26.0, bouton.center().y - g.size().y / 2.0), g, p.accent);
+        ui.painter().galley(pos2(pied.right() - 20.0 - g.size().x, pied.center().y - g.size().y / 2.0), g, p.accent);
         let place = bouton.left() - pied.left() - 24.0;
         match &self.msg {
-            Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 18.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, place),
+            Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 20.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, place),
             None => {
-                // Touches en texte (gras) suivies de leur effet : pas de capsules.
-                let quatrieme = if self.prefixe.is_some() { ("⌫", tr!("retirer le préfixe")) } else { ("↑↓", tr!("choisir")) };
-                let maj = format!("{}+↵", tr!("Maj"));
-                let mut x = pied.left() + 18.0;
-                for (k, l) in [("↵", tr!("ouvrir")), (maj.as_str(), tr!("dossier")), ("Tab", tr!("compléter")), quatrieme, (tr!("Échap"), tr!("fermer"))] {
-                    let gk = ui.painter().layout_no_wrap(k.to_string(), gras(12.0), p.text);
+                let maj = format!("{} ↵", tr!("Maj"));
+                let mut x = pied.left() + 20.0;
+                for (k, l) in [("↵", tr!("ouvrir")), (maj.as_str(), tr!("dossier")), ("Tab", tr!("compléter")), ("↑↓", tr!("choisir")), (tr!("Échap"), tr!("fermer"))] {
                     let gl = ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), p.muted);
-                    let (kw, lw) = (gk.size().x, gl.size().x);
-                    if x + kw + 4.0 + lw > pied.left() + place {
+                    let kw = largeur_touche(ui.painter(), k);
+                    if x + kw + 5.0 + gl.size().x > pied.left() + place {
                         break;
                     }
-                    ui.painter().galley(pos2(x, pied.center().y - gk.size().y / 2.0), gk, p.text);
-                    ui.painter().galley(pos2(x + kw + 4.0, pied.center().y - gl.size().y / 2.0), gl, p.muted);
-                    x += kw + lw + 18.0;
+                    touche(ui.painter(), pos2(x, pied.center().y - 9.0), k, &p);
+                    x += kw + 5.0;
+                    ui.painter().galley(pos2(x, pied.center().y - gl.size().y / 2.0), gl.clone(), p.muted);
+                    x += gl.size().x + 14.0;
                 }
             }
         }
 
+        // --- Préfixes rappelés sous la barre, sur le bureau (pastilles sombres) ---
+        let mut puce_clic = None;
+        let mut x = barre.left() + 12.0;
+        for (t, lib, _) in self.puces() {
+            let nom = libelle_puce(lib);
+            let g = ui.painter().layout_no_wrap(format!("{t}  {nom}"), FontId::proportional(12.5), Color32::WHITE);
+            let rc = Rect::from_min_size(pos2(x, barre.bottom() + 16.0), vec2(g.size().x + 20.0, 28.0));
+            if rc.right() > barre.right() {
+                break;
+            }
+            let rep = ui.interact(rc, ui.scope_id().with(("puce", t)), Sense::click());
+            let choisie = self.prefixe == Some(t);
+            let fond = if rep.hovered() || choisie { Color32::BLACK.gamma_multiply(0.55) } else { Color32::BLACK.gamma_multiply(0.35) };
+            ui.painter().rect_filled(rc, 14.0, fond);
+            ui.painter().rect_stroke(rc, 14.0, egui::Stroke::new(1.0, if choisie { p.accent } else { Color32::WHITE.gamma_multiply(0.16) }), egui::StrokeKind::Inside);
+            ui.painter().text(pos2(rc.left() + 10.0, rc.center().y), egui::Align2::LEFT_CENTER, t, gras(12.5), p.accent);
+            let gt = ui.painter().layout_no_wrap(t.to_string(), gras(12.5), Color32::WHITE).size().x;
+            ui.painter().text(pos2(rc.left() + (14.0 + gt).max(24.0), rc.center().y), egui::Align2::LEFT_CENTER, nom, FontId::proportional(12.5), Color32::WHITE.gamma_multiply(0.9));
+            if rep.clicked() {
+                puce_clic = Some(t);
+            }
+            x = rc.right() + 8.0;
+        }
+
+        let hors = ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| !barre.contains(q));
+        if (dehors.clicked() || dehors.secondary_clicked()) && hors {
+            self.cacher = true;
+            return;
+        }
         if rep.clicked() {
             self.ouvrir_accueil();
             return;
@@ -1235,6 +1764,7 @@ impl App {
         if let Some(t) = puce_clic {
             if t == ";" {
                 self.q = ";".into();
+                self.prefixe = None;
             } else {
                 self.prefixe = PREFIXES.iter().find(|x| x.0 == t).map(|x| x.0);
             }
@@ -1246,6 +1776,40 @@ impl App {
             self.i = k;
             self.choisir(k, alt);
         }
+    }
+
+    /// Réponse du thread du fond au changement du raccourci de l'accueil.
+    pub fn raccourci_pris(&mut self, r: Result<(), String>) {
+        self.msg = Some(match r {
+            Ok(()) => (tr!("Raccourci de l'accueil : {r}", r = self.s.raccourci_accueil.as_str()), false),
+            Err(e) => (format!("{} : {e}", self.s.raccourci_accueil), true),
+        });
+    }
+
+    /// Choix du raccourci de l'accueil (réglages de l'accueil).
+    fn reglage_raccourci(&mut self, ui: &mut Ui) {
+        ui.label(egui::RichText::new(tr!("Raccourcis")).size(socle::theme::taille::TITRE).strong());
+        ui.add_space(4.0);
+        let choix = [RACCOURCI_ACCUEIL, "Ctrl+Maj+Espace", "Win+Maj+Espace", "Ctrl+Alt+A", ""];
+        let nom = |s: &str| if s.is_empty() { tr!("Aucun").to_string() } else { s.replace("Maj", tr!("Maj")).replace("Espace", tr!("Espace")) };
+        ui.horizontal(|ui| {
+            socle::icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + vec2(0.0, 2.0), vec2(16.0, 16.0)), socle::icons::Icon::Keyboard, self.pal.muted);
+            ui.add_space(22.0);
+            ui.label(tr!("Accueil"));
+            ui.add_space(8.0);
+            let mut v = self.s.raccourci_accueil.clone();
+            egui::ComboBox::from_id_salt("raccourci-accueil").selected_text(nom(&v)).show_ui(ui, |ui| {
+                for c in choix {
+                    ui.selectable_value(&mut v, c.to_string(), nom(c));
+                }
+            });
+            if v != self.s.raccourci_accueil {
+                self.s.raccourci_accueil = v.clone();
+                self.saver.touch();
+                self.raccourci_change = Some(v);
+            }
+            ui.label(egui::RichText::new(format!("Alt+{} ×2", tr!("Espace"))).color(self.pal.muted).size(12.0));
+        });
     }
 
     pub fn erreur(&mut self, e: String) {
@@ -1263,7 +1827,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], raccourci_accueil: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)
@@ -1279,26 +1843,123 @@ fn mots_commencent(texte: &str, q: &str) -> bool {
     q.split_whitespace().all(|w| mots.iter().any(|m| m.starts_with(w)))
 }
 
+/// Nom d'un préfixe sous la barre : en minuscules comme sur la maquette (sauf les noms d'apps).
+fn libelle_puce(lib: &str) -> String {
+    let t = tr!(lib);
+    if ["Tube", "Mémoire", "Pénombre", "Vigie", "Claude"].contains(&lib) { t.to_string() } else { t.to_lowercase() }
+}
+
 fn gras(t: f32) -> FontId {
     FontId::new(t, socle::theme::bold())
 }
 
-/// Copie la partie du verre de l'écran qui est derrière la barre (calques préparés pour l'écran
-/// entier, à n'importe quelle taille : correspondance au plus proche, le verre est très flou).
-fn vitre(c: &socle::theme::fond::Calques, buf: &mut [u32], w: usize, h: usize, v: Vitre) {
-    if c.vw == 0 || c.vh == 0 || buf.len() < w * h {
-        return;
-    }
-    // Écran → calque : les calques ont été préparés pour (c.w, c.h), soit l'écran à demi-taille.
-    let (ew, eh) = (v.mw.max(1) as i64, v.mh.max(1) as i64);
-    let xs: Vec<usize> = (0..w as i64).map(|x| ((v.ox as i64 + x).clamp(0, ew - 1) * c.vw as i64 / ew) as usize).collect();
-    for y in 0..h {
-        let sy = ((v.oy as i64 + y as i64).clamp(0, eh - 1) * c.vh as i64 / eh) as usize;
-        let src = &c.verre[sy * c.vw as usize..(sy + 1) * c.vw as usize];
-        for (d, &sx) in buf[y * w..(y + 1) * w].iter_mut().zip(&xs) {
-            *d = src[sx];
+/// Remplit la barre (rectangle arrondi `z` : x0, y0, x1, y1, rayon) avec `f(x, y)`.
+fn remplir_zone(buf: &mut [u32], w: usize, h: usize, z: [i32; 5], f: impl Fn(usize, usize) -> u32) {
+    let [x0, y0, x1, y1, r] = z;
+    let r = r.min((x1 - x0) / 2).min((y1 - y0) / 2).max(0);
+    for y in y0.max(0)..y1.min(h as i32) {
+        let dy = (y - y0).min(y1 - 1 - y);
+        let ins = if dy < r {
+            let d = (r - dy) as f32 - 0.5;
+            r - ((r * r) as f32 - d * d).max(0.0).sqrt().round() as i32
+        } else {
+            0
+        };
+        let (a, b) = ((x0 + ins).max(0) as usize, (x1 - ins).min(w as i32).max(0) as usize);
+        let ligne = &mut buf[y as usize * w..(y as usize + 1) * w];
+        for x in a..b.max(a) {
+            ligne[x] = f(x, y as usize);
         }
     }
+}
+
+/// Ombre portée d'un rectangle arrondi (opacité 0..255 par pixel, nulle dans la barre) : bord
+/// flou de ±`s` autour du rectangle décalé de `dy` vers le bas, comme `egui::Shadow` de la maquette.
+fn masque_ombre(w: usize, h: usize, z: [i32; 5], dy: f32, s: f32, force: f32) -> Vec<u8> {
+    let mut m = vec![0u8; w * h];
+    let [x0, y0, x1, y1, r] = z.map(|v| v as f32);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0 + dy);
+    let (bx, by) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
+    // distance signée au rectangle arrondi décalé (négative dedans)
+    let dist = |px: f32, py: f32| {
+        let (qx, qy) = ((px - cx).abs() - bx, (py - cy).abs() - by);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        if py < y0 + dy - s || py > y1 + dy + s {
+            continue;
+        }
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            if dist(px, py - dy) < -0.5 {
+                continue; // dans la barre : le verre recouvre
+            }
+            let d = dist(px, py);
+            let t = ((d + s) / (2.0 * s)).clamp(0.0, 1.0);
+            let a = force * (1.0 - t * t * (3.0 - 2.0 * t));
+            m[y * w + x] = (a * 255.0) as u8;
+        }
+    }
+    m
+}
+
+/// Ligne en style « action » (carré gris, titre normal, plus basse) : sections d'actions et commandes.
+fn style_action(r: &Res) -> bool {
+    r.ico == Ico::Commande || section(r).starts_with(tr!("Actions"))
+}
+
+/// Couleurs des tuiles sans vraie icône (celles de la maquette).
+const TUILES: [u32; 10] = [0x3EC6B5, 0x79B8FF, 0xC3A1FF, 0xFF6B9A, 0xF5B83D, 0xFF8A65, 0x8C9BFF, 0xC97CF0, 0x3EE6A8, 0x56D4C8];
+
+/// Couleur stable d'un nom (projets, apps sans icône) ; une app maison garde la sienne.
+pub(crate) fn couleur_de(nom: &str) -> Color32 {
+    if let Some(i) = socle::theme::identite::TOUTES.iter().find(|i| socle::fuzzy::fold(i.nom) == socle::fuzzy::fold(nom)) {
+        return i.accent_sombre;
+    }
+    let h = nom.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    socle::theme::hex(TUILES[(h % TUILES.len() as u32) as usize])
+}
+
+/// Icône d'une app maison d'après son nom (Explorateur : dossier, Tube : vidéo…).
+pub(crate) fn icone_de_nom(nom: &str) -> Option<socle::icons::Icon> {
+    socle::theme::identite::TOUTES.iter().find(|i| socle::fuzzy::fold(i.nom) == socle::fuzzy::fold(nom)).map(|i| i.icone)
+}
+
+/// Carré d'appli de la maquette : dégradé de la couleur, icône blanche (coins à 26 %).
+pub(crate) fn tuile(ui: &Ui, r: Rect, c: Color32, ic: socle::icons::Icon) {
+    let haut = socle::theme::blend(c, Color32::WHITE, 0.18);
+    let bas = socle::theme::blend(c, Color32::BLACK, 0.22);
+    degrade_vertical(ui, r, haut, bas, egui::CornerRadius::same((r.width() * 0.26) as u8));
+    socle::icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(r.width() * 0.56, r.width() * 0.56)), ic, Color32::WHITE);
+}
+
+/// Dégradé vertical `a` → `b` à coins arrondis : texture de 64 px étirée, gardée par egui.
+pub(crate) fn degrade_vertical(ui: &Ui, r: Rect, a: Color32, b: Color32, coins: egui::CornerRadius) {
+    let id = egui::Id::unique("lanceur.degrade-v").with((a, b));
+    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let px: Vec<Color32> = (0..64).map(|i| socle::theme::blend(a, b, i as f32 / 63.0)).collect();
+        let t = ui.ctx().load_texture("lanceur-degrade-v", egui::ColorImage::new([1, 64], px), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().add(egui::epaint::RectShape::filled(r, coins, Color32::WHITE).with_texture(tex.id(), uv));
+}
+
+/// Touche dessinée de la maquette (« Maj ↵ ») : boîte de 18 de haut, coins de 5, texte 11.
+/// `pos` = coin haut gauche ; renvoie sa largeur.
+pub(crate) fn touche(painter: &egui::Painter, pos: egui::Pos2, s: &str, p: &socle::theme::Palette) -> f32 {
+    let g = painter.layout_no_wrap(s.to_string(), FontId::proportional(11.0), p.muted);
+    let r = Rect::from_min_size(pos, vec2(g.size().x + 10.0, 18.0));
+    painter.rect(r, 5.0, p.soft, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, p.muted);
+    r.width()
+}
+
+/// Largeur d'une touche dessinée.
+pub(crate) fn largeur_touche(painter: &egui::Painter, s: &str) -> f32 {
+    painter.layout_no_wrap(s.to_string(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0
 }
 
 fn icone(i: Ico) -> socle::icons::Icon {
@@ -1343,6 +2004,14 @@ mod tests {
         for k in variables.filter(|k| !pareils.contains(k)) {
             assert!(EN.lines().any(|l| l.starts_with(&format!("{k} = "))), "sans anglais : {k}");
         }
+    }
+
+    #[test]
+    fn chiffres_de_bilan() {
+        assert_eq!(integr::lire_chiffres("ecran\t312\njeu\t65\ncommits\t23\n"), [Some(312), Some(65), Some(23)]);
+        assert_eq!(integr::lire_chiffres("ecran\t5\nconcentre\t3\n"), [Some(5), None, None]);
+        assert_eq!(duree(312), "5 h 12");
+        assert_eq!(duree(52), "52 min");
     }
 
     #[test]

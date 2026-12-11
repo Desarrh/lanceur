@@ -65,6 +65,12 @@ fn apparence_defaut() -> Apparence {
     Apparence { accent: ModeAccent::Appli, ..Apparence::default() }
 }
 
+/// Flou du verre assez faible pour que le socle le tire de la base (moins de 8 px) : la barre
+/// prépare alors son verre depuis la capture pleine taille, sinon il serait flou quand même.
+fn verre_net(flou_verre: f32) -> bool {
+    flou_verre < 0.2
+}
+
 /// Fenêtre dans son écran, en pixels physiques : la barre montre la partie du fond qui est
 /// derrière elle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1201,7 +1207,11 @@ impl App {
         }
         if capture {
             let Some((_, c)) = &self.verre_barre else {
-                // pas encore prêt (~10 ms) : voile de la couleur moyenne du verre à venir
+                // pas encore prêt (~10 ms) : voile de la couleur moyenne du verre à venir ; verre
+                // net sans teinte : le bureau net déjà copié est ce verre-là
+                if self.cle_verre(false).is_some_and(|k| verre_net(k.fond.flou_verre) && k.fond.exact && k.fond.verre < 0.15) {
+                    return;
+                }
                 let v = self.voile;
                 remplir_zone(buf, w, h, z, |_, _| v);
                 return;
@@ -1326,7 +1336,10 @@ impl App {
         let sombre = self.hab.sombre();
         let verre = if f.exact { f.verre } else if sombre { 0.82 } else { f.verre };
         let teintes = if sombre { Teintes { verre: socle::theme::hex(0x0B0C0F), ..t } } else { t };
-        Some(CleVerre { accueil, capture: self.capture_n, fond: Fond { source: Source::Uni, flou: 0.1, voile: 0.0, verre, exact: f.exact, cadrage: Cadrage::Remplir, ancre: [0.5, 0.5] }, teintes })
+        // flou du verre choisi par l'utilisateur ; presque net : préparé depuis la capture pleine
+        // taille (voir `verre_net`), sans flou de base
+        let flou = if verre_net(f.flou_verre) { 0.0 } else { 0.1 };
+        Some(CleVerre { accueil, capture: self.capture_n, fond: Fond { source: Source::Uni, flou, voile: 0.0, verre, exact: f.exact, flou_verre: f.flou_verre, cadrage: Cadrage::Remplir, ancre: [0.5, 0.5] }, teintes })
     }
 
     /// Lance la préparation du verre voulu s'il n'est ni prêt ni en cours.
@@ -1347,7 +1360,8 @@ impl App {
             let (tx, c) = (self.tx_verre.clone(), self.ctx.clone());
             std::thread::spawn(move || {
                 let t0 = Instant::now();
-                let calques = socle::theme::fond::preparer(&n.reduite(4), w, h, &cle.fond, cle.teintes);
+                let k = if verre_net(cle.fond.flou_verre) { 1 } else { 4 };
+                let calques = socle::theme::fond::preparer(&n.reduite(k), w, h, &cle.fond, cle.teintes);
                 if std::env::var_os("LANCEUR_MESURE").is_some() {
                     eprintln!("verre de la barre : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
                 }

@@ -242,7 +242,7 @@ struct CleVerre {
 enum MsgVerre {
     Calques(CleVerre, Calques),
     /// Écran entier réduit au quart (accueil), pour la capture n.
-    Ecran(u64, Arc<image::RgbaImage>),
+    Ecran(u64, Arc<image::RgbaImage>, Option<Arc<Capture>>),
 }
 
 /// Copie des calques (le socle les prend par valeur).
@@ -356,6 +356,14 @@ pub struct App {
     pub raccourci_change: Option<String>,
     /// Zoom d'egui pour la barre (1 ; échelle imposée en mode test).
     pub zoom_barre: f32,
+    /// Une capture est en cours d'usage (fenêtre ouverte) ; zone de la fenêtre de la barre.
+    capture_active: bool,
+    zone: (i32, i32, u32, u32),
+    /// Dernier verre de l'accueil, gardé fenêtre cachée (déjà très flou) : l'accueil s'ouvre
+    /// tout de suite avec lui, le verre frais le remplace dès qu'il est prêt.
+    dernier_accueil: Option<(CleVerre, Arc<Calques>)>,
+    /// Voile de la barre en attendant son verre : couleur moyenne du bureau, teintée comme lui.
+    voile: u32,
 }
 
 impl App {
@@ -434,6 +442,10 @@ impl App {
             ombre: None,
             raccourci_change: None,
             zoom_barre: 1.0,
+            capture_active: false,
+            zone: (0, 0, 0, 0),
+            dernier_accueil: None,
+            voile: 0,
         };
         app.charger_fichiers();
         app.recharger(); // taux de change du jour, en fond
@@ -1189,9 +1201,9 @@ impl App {
         }
         if capture {
             let Some((_, c)) = &self.verre_barre else {
-                // pas encore prête (< 30 ms en général) : voile uni
-                let v = self.hab.palette_base().surface;
-                remplir_zone(buf, w, h, z, |_, _| (v.r() as u32) << 16 | (v.g() as u32) << 8 | v.b() as u32);
+                // pas encore prêt (~10 ms) : voile de la couleur moyenne du verre à venir
+                let v = self.voile;
+                remplir_zone(buf, w, h, z, |_, _| v);
                 return;
             };
             let (vw, vh) = (c.vw as usize, c.vh as usize);
@@ -1227,33 +1239,69 @@ impl App {
         }
     }
 
-    /// Nouvelle capture du bureau derrière la fenêtre de la barre (taille maximale), prise
-    /// fenêtre cachée. Le verre de la barre se prépare aussitôt ; l'écran `ecran` (x, y, w, h)
-    /// est capturé ensuite sur un thread, la zone de la fenêtre étant reprise de cette capture-ci,
-    /// puis réduit au quart pour l'accueil.
-    /// Accueil ouvert directement (son raccourci) : l'écran entier est pris tout de suite, la
-    /// fenêtre plein écran le couvrirait.
-    pub fn poser_capture(&mut self, net: Capture, ecran: (i32, i32, u32, u32), accueil: bool) {
+    /// Nouvelle capture, fenêtre cachée. Barre : `net` = bureau derrière la fenêtre de la barre
+    /// (`zone`, taille maximale) ; son verre se prépare aussitôt, et l'écran `ecran` entier est
+    /// capturé ensuite sur un thread (la barre visible n'est que dans `zone`, reprise de `net`),
+    /// puis réduit au quart pour l'accueil. Accueil ouvert directement (`net` absent) : l'écran
+    /// entier arrive par [`recevoir_ecran`](Self::recevoir_ecran) (pris au raccourci) ; en
+    /// attendant, le dernier verre de l'accueil ou un voile.
+    pub fn poser_capture(&mut self, net: Option<Capture>, zone: (i32, i32, u32, u32), ecran: (i32, i32, u32, u32)) {
         self.capture_n += 1;
-        let net = Arc::new(net);
-        self.net = Some(net.clone());
+        self.capture_active = true;
+        self.zone = zone;
         self.ecran4 = None;
         self.verre_barre = None;
         self.verre_accueil = None;
         self.ombre = None;
+        let Some(net) = net else { return };
+        let net = Arc::new(net);
+        self.voile = self.voile_de(&net);
+        self.net = Some(net.clone());
         self.preparer_verre(false);
         let (tx, n, c) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone());
-        let deja = if accueil { crate::capture::prendre(ecran, ecran) } else { None };
         std::thread::spawn(move || {
-            let Some(mut plein) = deja.or_else(|| crate::capture::prendre(ecran, ecran)) else { return };
+            let Some(mut plein) = crate::capture::prendre(ecran, ecran) else { return };
             plein.coller(&net);
-            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4))));
+            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4)), None));
             c.request_repaint();
         });
     }
 
+    /// Écran entier capturé au raccourci de l'accueil (avant que la fenêtre ne le couvre).
+    pub fn recevoir_ecran(&mut self, plein: Capture) {
+        if !self.capture_active || self.net.is_some() {
+            return;
+        }
+        let (tx, n, c, z) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone(), self.zone);
+        std::thread::spawn(move || {
+            let net = Arc::new(plein.rogner(z.0, z.1, z.2, z.3));
+            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4)), Some(net)));
+            c.request_repaint();
+        });
+    }
+
+    /// Couleur du voile de la barre : moyenne du bureau derrière, teintée comme le verre.
+    fn voile_de(&self, net: &Capture) -> u32 {
+        let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+        for &p in net.px.iter().step_by(31) {
+            r += (p >> 16 & 0xFF) as u64;
+            g += (p >> 8 & 0xFF) as u64;
+            b += (p & 0xFF) as u64;
+            n += 1;
+        }
+        let n = n.max(1);
+        let moyenne = Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
+        let (teinte, a) = match self.cle_verre(false) {
+            Some(k) => (k.teintes.verre, k.fond.verre.clamp(0.0, 1.0)),
+            None => (self.hab.palette_base().surface, 1.0),
+        };
+        let v = socle::theme::blend(moyenne, teinte, a);
+        (v.r() as u32) << 16 | (v.g() as u32) << 8 | v.b() as u32
+    }
+
     /// Fenêtre cachée : la capture et ses verres sont oubliés.
     pub fn oublier_capture(&mut self) {
+        self.capture_active = false;
         self.net = None;
         self.ecran4 = None;
         self.verre_barre = None;
@@ -1267,7 +1315,7 @@ impl App {
     /// Réglages du verre voulu (barre ou accueil), s'il vient de la capture.
     fn cle_verre(&self, accueil: bool) -> Option<CleVerre> {
         let f = self.hab.fond_actif();
-        if !matches!(f.source, Source::FondWindows) || self.net.is_none() {
+        if !matches!(f.source, Source::FondWindows) || !self.capture_active {
             return None;
         }
         let t = self.hab.teintes();
@@ -1330,8 +1378,12 @@ impl App {
     /// Verres reçus des threads ; impose au socle celui de la vue affichée.
     fn suivre_verre(&mut self, msg: MsgVerre) {
         match msg {
-            MsgVerre::Ecran(n, e) if n == self.capture_n => {
+            MsgVerre::Ecran(n, e, net) if n == self.capture_n => {
                 self.ecran4 = Some(e);
+                if let Some(net) = net.filter(|_| self.net.is_none()) {
+                    self.voile = self.voile_de(&net);
+                    self.net = Some(net);
+                }
             }
             MsgVerre::Ecran(..) => {}
             MsgVerre::Calques(cle, c) => {
@@ -1339,6 +1391,7 @@ impl App {
                 if self.cle_verre(cle.accueil).as_ref() == Some(&cle) {
                     let v = Some((cle.clone(), Arc::new(c)));
                     if cle.accueil {
+                        self.dernier_accueil = v.clone();
                         self.verre_accueil = v;
                     } else {
                         self.verre_barre = v;
@@ -1353,11 +1406,17 @@ impl App {
         while let Ok(m) = self.rx_verre.try_recv() {
             self.suivre_verre(m);
         }
-        if self.net.is_some() {
+        if self.capture_active {
             self.preparer_verre(self.accueil);
         }
+        let cle_v = self.cle_verre(self.accueil);
         let voulu = if self.accueil { &self.verre_accueil } else { &self.verre_barre };
-        let voulu = voulu.as_ref().filter(|(c, _)| Some(c) == self.cle_verre(self.accueil).as_ref());
+        let voulu = voulu.as_ref().filter(|(c, _)| Some(c) == cle_v.as_ref());
+        // accueil sans verre frais : le dernier, s'il a les mêmes réglages et la taille de l'écran
+        let demi = self.vitre_ecran().map(|(w, h)| (w.div_ceil(2), h.div_ceil(2)));
+        let voulu = voulu.or_else(|| {
+            self.dernier_accueil.as_ref().filter(|(c, k)| self.accueil && cle_v.as_ref().is_some_and(|v| v.fond == c.fond && v.teintes == c.teintes) && Some((k.w, k.h)) == demi)
+        });
         let cle = voulu.map(|(c, _)| c.clone());
         if cle != self.impose {
             let calques = voulu.map(|(_, c)| copie(c));

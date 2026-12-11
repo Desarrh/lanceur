@@ -62,6 +62,8 @@ struct Runner {
     plein: bool,
     /// Écran de la dernière ouverture : (position de la barre, origine et taille de l'écran).
     ecran: Option<Ecran>,
+    /// Écran entier capturé au raccourci de l'accueil, arrivé avant l'ouverture.
+    ecran_attente: Option<capture::Capture>,
     /// Mode test : échelle imposée (`LANCEUR_ECHELLE=1.25` : captures au cadrage des maquettes).
     zoom: f32,
 }
@@ -114,6 +116,16 @@ fn opacite(h: isize, a: Option<u8>) {
 /// Durée de l'apparition (fondu ; sans glissement : le bureau capturé autour ne doit pas bouger).
 const ANIM_MS: f32 = 110.0;
 
+/// Fenêtre de la barre à sa hauteur maximale (pixels physiques) sur un écran d'origine `o`
+/// et de taille `t`, à l'échelle `k` : centrée, la barre à 150 / 800 de la hauteur.
+pub fn zone_barre(o: (i32, i32), t: (u32, u32), k: f64) -> (i32, i32, u32, u32) {
+    let marge = (app::MARGE as f64 * k).round() as i32;
+    let (fw, fh) = app::fenetre_max();
+    let x = o.0 + ((t.0 as f64 - app::LARGEUR as f64 * k) / 2.0) as i32 - marge;
+    let y = o.1 + (t.1 as f64 * 0.1875) as i32 - marge;
+    (x, y, (fw as f64 * k).round() as u32, (fh as f64 * k).round() as u32)
+}
+
 /// Échelle de la fenêtre : celle de l'écran (× échelle de test).
 fn echelle(w: &Window, zoom: f32) -> f64 {
     w.scale_factor() * zoom as f64
@@ -145,14 +157,12 @@ fn position(w: &Window, zoom: f32) -> Option<Ecran> {
     if let Some((w, h)) = std::env::var("LANCEUR_ECRAN").ok().filter(|_| socle::testmode::enabled()).and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
         s = PhysicalSize::new(w, h);
     }
-    let k = m.scale_factor() * zoom as f64;
-    let larg = app::LARGEUR as f64 * k;
-    let marge = (app::MARGE as f64 * k).round() as i32;
-    Some(Ecran { barre: PhysicalPosition::new(p.x + ((s.width as f64 - larg) / 2.0) as i32 - marge, p.y + (s.height as f64 * 0.1875) as i32 - marge), origine: p, taille: s })
+    let z = zone_barre((p.x, p.y), (s.width, s.height), m.scale_factor() * zoom as f64);
+    Some(Ecran { barre: PhysicalPosition::new(z.0, z.1), origine: p, taille: s })
 }
 
 impl Runner {
-    fn afficher(&mut self, sel: Option<String>, accueil: bool) {
+    fn afficher(&mut self, sel: Option<String>, accueil: bool, deja: Option<capture::Capture>) {
         let zoom = self.zoom;
         let (Some(gfx), Some(app)) = (self.gfx.as_ref(), self.app.as_mut()) else { return };
         if self.visible {
@@ -171,22 +181,37 @@ impl Runner {
             // le bureau derrière la fenêtre de la barre (taille maximale), pris fenêtre cachée ;
             // l'écran entier suit sur un thread (accueil)
             let t0 = Instant::now();
-            let m = physique(&gfx.window, zoom, app::fenetre_max());
-            let zone = (e.barre.x, e.barre.y, m.width, m.height);
+            let zone = zone_barre((e.origine.x, e.origine.y), (e.taille.width, e.taille.height), echelle(&gfx.window, zoom));
             let ecran = (e.origine.x, e.origine.y, e.taille.width, e.taille.height);
-            let cap = capture::prendre(zone, ecran);
+            if accueil {
+                // la fenêtre couvrira l'écran : il a été capturé au raccourci (fond) ; en test,
+                // la fausse capture arrive de la même façon
+                app.poser_capture(None, zone, ecran);
+                match self.ecran_attente.take() {
+                    Some(c) => app.recevoir_ecran(c),
+                    None if socle::testmode::enabled() => {
+                        let p = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            if let Some(c) = capture::prendre(ecran, ecran) {
+                                let _ = p.send_event(Evt::Fond(fond::Fond::Ecran(c)));
+                            }
+                        });
+                    }
+                    None => {}
+                }
+            } else if let Some(c) = deja.filter(|c| (c.x, c.y, c.w, c.h) == zone).or_else(|| capture::prendre(zone, ecran)) {
+                app.poser_capture(Some(c), zone, ecran);
+            }
             if self.mesure {
                 eprintln!("capture de l'écran : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
-            }
-            if let Some(c) = cap {
-                app.poser_capture(c, ecran, accueil);
             }
         }
         if accueil {
             app.ouvrir_accueil();
         }
-        // le verre de la barre (ou de l'accueil) en général prêt en moins de 30 ms ; sinon un voile uni
-        app.attendre_verre(std::time::Duration::from_millis(if accueil { 50 } else { 30 }));
+        // pas d'attente : la 1re image a un voile (ou le dernier verre de l'accueil), le verre
+        // frais arrive ~10 ms après, pendant le fondu d'apparition
+        app.attendre_verre(std::time::Duration::ZERO);
         if self.mesure && let Some(t) = self.ouvert_a {
             eprintln!("verre attendu : {:.1} ms après l'ouverture", t.elapsed().as_secs_f64() * 1000.0);
         }
@@ -229,6 +254,7 @@ impl Runner {
         }
         self.visible = false;
         self.plein = false;
+        self.ecran_attente = None;
         if let Some(app) = self.app.as_mut() {
             app.cacher = false;
             app.retour_barre();
@@ -243,7 +269,7 @@ impl Runner {
         if self.anim.take().is_some() && !socle::testmode::enabled() {
             opacite(hwnd(&gfx.window), None);
         }
-        app.attendre_verre(std::time::Duration::from_millis(50));
+        app.attendre_verre(std::time::Duration::ZERO);
         if app.accueil {
             gfx.window.set_outer_position(e.origine);
             let _ = gfx.window.request_inner_size(e.taille);
@@ -268,6 +294,7 @@ impl Runner {
         }
         let mut raw = gfx.egui.take_egui_input(&gfx.window);
         socle::testmode::prepare_input(&mut raw);
+        let tm = Instant::now();
         let out = self.ctx.run_ui(raw, |ui| {
             app.tick();
             if self.visible {
@@ -282,13 +309,20 @@ impl Runner {
         if self.visible {
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             if gfx.surface.resize(w, h).is_ok() && let Ok(mut buf) = gfx.surface.buffer_mut() {
+                let t1 = Instant::now();
                 app.composer(&mut buf, w.get() as usize, h.get() as usize);
+                let t2 = Instant::now();
                 {
                     let px: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buf[..]);
                     let mut target = BufferMutRef::new(px, w.get() as usize, h.get() as usize);
                     gfx.renderer.render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
                 }
+                let t3 = Instant::now();
                 let _ = buf.present();
+                if self.mesure {
+                    let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.0;
+                    eprintln!("image {}x{} : egui {:.1} ms, fond {:.1} ms, rendu {:.1} ms, présentation {:.1} ms", w, h, ms(tm, t1), ms(t1, t2), ms(t2, t3), ms(t3, Instant::now()));
+                }
             }
             if let Some((t0, p)) = self.anim {
                 let t = (t0.elapsed().as_secs_f32() * 1000.0 / ANIM_MS).min(1.0);
@@ -389,6 +423,9 @@ impl ApplicationHandler<Evt> for Runner {
         if let Some((s, d)) = self.init.take() {
             let mut a = app::App::new(&self.ctx, s, d);
             a.zoom_barre = self.zoom;
+            if let Some(g) = &self.gfx {
+                fond::ECHELLE.store((echelle(&g.window, self.zoom) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+            }
             self.ctx.set_zoom_factor(self.zoom);
             if let Some(e) = self.erreur.take() {
                 a.erreur(e);
@@ -415,7 +452,7 @@ impl ApplicationHandler<Evt> for Runner {
         // Mode test : ouvre la barre invisible avec une requête, pour la capture.
         if socle::testmode::enabled() {
             let accueil = std::env::var_os("LANCEUR_ACCUEIL").is_some();
-            self.afficher(None, accueil);
+            self.afficher(None, accueil, None);
             if let Some(app) = self.app.as_mut() {
                 if std::env::var("LANCEUR_ACCUEIL").as_deref() == Ok("apparence") {
                     app.ouvrir_apparence();
@@ -450,7 +487,7 @@ impl ApplicationHandler<Evt> for Runner {
                     self.next_repaint = Some(self.next_repaint.map_or(t, |n| n.min(t)));
                 }
             }
-            Evt::Fond(fond::Fond::Afficher { sel, accueil }) => {
+            Evt::Fond(fond::Fond::Afficher { sel, accueil, capture }) => {
                 if self.visible && (sel.is_none() || accueil) {
                     // Alt+Espace une 2e fois : l'accueil plein écran ; une 3e fois : referme.
                     // Raccourci de l'accueil : ouvre l'accueil, ou le referme s'il est affiché.
@@ -464,9 +501,13 @@ impl ApplicationHandler<Evt> for Runner {
                         _ => self.cacher(),
                     }
                 } else {
-                    self.afficher(sel, accueil);
+                    self.afficher(sel, accueil, capture);
                 }
             }
+            Evt::Fond(fond::Fond::Ecran(c)) => match self.app.as_mut() {
+                Some(app) if self.visible => app.recevoir_ecran(c),
+                _ => self.ecran_attente = Some(c),
+            },
             Evt::Fond(fond::Fond::Raccourci(r)) => {
                 if let Some(app) = self.app.as_mut() {
                     app.raccourci_pris(r);
@@ -501,7 +542,7 @@ impl ApplicationHandler<Evt> for Runner {
                         app.action_en_fond(q);
                     }
                 } else if !args.iter().any(|a| a == "--fond") {
-                    self.afficher(None, false);
+                    self.afficher(None, false, None);
                 }
             }
         }
@@ -634,6 +675,7 @@ fn main() {
         erreur,
         plein: false,
         ecran: None,
+        ecran_attente: None,
         zoom: std::env::var("LANCEUR_ECHELLE").ok().and_then(|z| z.parse().ok()).filter(|_| socle::testmode::enabled()).unwrap_or(1.0f32).clamp(0.5, 3.0),
     };
     let _ = event_loop.run_app(&mut runner);

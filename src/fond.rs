@@ -16,7 +16,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub enum Fond {
     /// Raccourci ou clic sur l'icône, avec le texte sélectionné dans l'app au premier plan, et
     /// l'accueil demandé directement (2e raccourci).
-    Afficher { sel: Option<String>, accueil: bool },
+    /// `capture` : bureau derrière la future fenêtre de la barre, lu pendant l'attente de la
+    /// sélection (fenêtre encore cachée).
+    Afficher { sel: Option<String>, accueil: bool, capture: Option<crate::capture::Capture> },
+    /// Écran entier capturé au raccourci de l'accueil, avant que sa fenêtre ne le couvre.
+    Ecran(crate::capture::Capture),
     /// Résultat d'un changement du raccourci de l'accueil.
     Raccourci(Result<(), String>),
     /// La sélection est arrivée après l'ouverture de la barre.
@@ -153,12 +157,44 @@ unsafe fn tray(hwnd: HWND, op: u32) {
     }
 }
 
+/// Échelle de la fenêtre (× 1000), donnée par la boucle principale : la zone de la barre se
+/// calcule ici comme dans `main::position`.
+pub static ECHELLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Écran sous la souris (rcMonitor).
+fn moniteur() -> Option<RECT> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0).then_some(mi.rcMonitor)
+    }
+}
+
+/// Zone de la fenêtre de la barre (taille maximale) sur l'écran sous la souris.
+pub fn zone_barre() -> Option<(i32, i32, u32, u32)> {
+    let k = ECHELLE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+    if k <= 0.0 {
+        return None;
+    }
+    let r = moniteur()?;
+    Some(crate::zone_barre((r.left, r.top), ((r.right - r.left) as u32, (r.bottom - r.top) as u32), k))
+}
+
+/// Capture de l'écran sous la souris.
+fn capturer() -> Option<crate::capture::Capture> {
+    let r = moniteur()?;
+    crate::capture::Capture::ecran(r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32)
+}
+
 /// Lit la sélection de l'app au premier plan (UI Automation) en laissant au plus 35 ms
 /// avant d'ouvrir la barre : après, la barre a le focus et la sélection n'est plus lisible.
 fn afficher(accueil: bool) {
     let fg = unsafe { GetForegroundWindow() } as isize;
     if fg == 0 || fg == BARRE.load(std::sync::atomic::Ordering::Relaxed) {
-        send(Fond::Afficher { sel: None, accueil });
+        send(Fond::Afficher { sel: None, accueil, capture: None });
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -166,10 +202,12 @@ fn afficher(accueil: bool) {
         let s = crate::uia::selected_text();
         let _ = tx.send(s);
     });
-    match rx.recv_timeout(Duration::from_millis(35)) {
-        Ok(sel) => send(Fond::Afficher { sel, accueil }),
+    let t0 = std::time::Instant::now();
+    let capture = if accueil { None } else { zone_barre().and_then(|z| crate::capture::Capture::ecran(z.0, z.1, z.2, z.3)) };
+    match rx.recv_timeout(Duration::from_millis(35).saturating_sub(t0.elapsed())) {
+        Ok(sel) => send(Fond::Afficher { sel, accueil, capture }),
         Err(_) => {
-            send(Fond::Afficher { sel: None, accueil });
+            send(Fond::Afficher { sel: None, accueil, capture });
             std::thread::spawn(move || {
                 if let Ok(Some(s)) = rx.recv_timeout(Duration::from_millis(400)) {
                     send(Fond::Selection(s));
@@ -191,6 +229,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_HOTKEY if wp as i32 == ID_ACCUEIL => {
+                // l'écran est lu tout de suite (la fenêtre n'apparaît qu'après, en fondu depuis 0)
+                if GetForegroundWindow() as isize != BARRE.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::spawn(|| {
+                        if let Some(c) = capturer() {
+                            send(Fond::Ecran(c));
+                        }
+                    });
+                }
                 afficher(true);
                 0
             }
@@ -200,7 +246,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_TRAY => {
                 match lp as u32 {
-                    WM_LBUTTONUP => send(Fond::Afficher { sel: None, accueil: false }),
+                    WM_LBUTTONUP => send(Fond::Afficher { sel: None, accueil: false, capture: None }),
                     WM_RBUTTONUP | WM_CONTEXTMENU => menu(hwnd),
                     _ => {}
                 }
@@ -230,7 +276,7 @@ unsafe fn menu(hwnd: HWND) {
         let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
         DestroyMenu(m);
         match cmd {
-            CMD_OUVRIR => send(Fond::Afficher { sel: None, accueil: false }),
+            CMD_OUVRIR => send(Fond::Afficher { sel: None, accueil: false, capture: None }),
             CMD_DEMARRAGE => {
                 let on = !autostart_on();
                 let _ = autostart_set(on);

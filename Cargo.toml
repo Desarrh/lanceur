@@ -1,6 +1,6 @@
 [package]
 name = "lanceur"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "Barre de lancement Alt+Espace : apps, jeux, fichiers, calcul, commandes"
 license = "GPL-3.0-or-later"

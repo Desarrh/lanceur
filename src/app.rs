@@ -71,6 +71,13 @@ fn verre_net(flou_verre: f32) -> bool {
     flou_verre < 0.2
 }
 
+/// Fond assez peu flou pour que le socle garde la base à pleine taille (moins de 2 px) :
+/// l'accueil prépare alors son verre depuis la capture pleine taille (sinon le bureau, et le
+/// verre qui en vient quand son flou est faible, seraient doux). Sinon : capture au quart.
+fn fond_net(flou: f32) -> bool {
+    flou * 64.0 < 2.0
+}
+
 /// Fenêtre dans son écran, en pixels physiques : la barre montre la partie du fond qui est
 /// derrière elle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -247,13 +254,19 @@ struct CleVerre {
 
 enum MsgVerre {
     Calques(CleVerre, Calques),
-    /// Écran entier réduit au quart (accueil), pour la capture n.
-    Ecran(u64, Arc<image::RgbaImage>, Option<Arc<Capture>>),
+    /// Écran entier réduit au quart (accueil), pour la capture n ; bureau derrière la barre ;
+    /// écran entier pleine taille (accueil net, voir `fond_net`).
+    Ecran(u64, Arc<image::RgbaImage>, Option<Arc<Capture>>, Option<Arc<Capture>>),
 }
 
 /// Copie des calques (le socle les prend par valeur).
 fn copie(c: &Calques) -> Calques {
     Calques { w: c.w, h: c.h, base: c.base.clone(), bw: c.bw, bh: c.bh, verre: c.verre.clone(), vw: c.vw, vh: c.vh, accent: c.accent, texte_lisible_sur_base: c.texte_lisible_sur_base, verre_lisible: c.verre_lisible, voile_min: c.voile_min, chemin: None }
+}
+
+/// Mêmes réglages, sans les pixels.
+fn coquille(c: &Calques) -> Calques {
+    Calques { w: c.w, h: c.h, base: vec![], bw: c.bw, bh: c.bh, verre: vec![], vw: c.vw, vh: c.vh, accent: c.accent, texte_lisible_sur_base: c.texte_lisible_sur_base, verre_lisible: c.verre_lisible, voile_min: c.voile_min, chemin: None }
 }
 
 /// Minutes en « 5 h 12 » ou « 52 min ».
@@ -346,6 +359,8 @@ pub struct App {
     /// quart (accueil). Jamais écrits sur disque.
     net: Option<Arc<Capture>>,
     ecran4: Option<Arc<image::RgbaImage>>,
+    /// Écran entier pleine taille, gardé seulement fenêtre ouverte et fond net (accueil net).
+    ecran_plein: Option<Arc<Capture>>,
     capture_n: u64,
     verre_barre: Option<(CleVerre, Arc<Calques>)>,
     verre_accueil: Option<(CleVerre, Arc<Calques>)>,
@@ -437,6 +452,7 @@ impl App {
             confirm_clic: None,
             net: None,
             ecran4: None,
+            ecran_plein: None,
             capture_n: 0,
             verre_barre: None,
             verre_accueil: None,
@@ -1260,6 +1276,7 @@ impl App {
         self.capture_active = true;
         self.zone = zone;
         self.ecran4 = None;
+        self.ecran_plein = None;
         self.verre_barre = None;
         self.verre_accueil = None;
         self.ombre = None;
@@ -1268,13 +1285,19 @@ impl App {
         self.voile = self.voile_de(&net);
         self.net = Some(net.clone());
         self.preparer_verre(false);
-        let (tx, n, c) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone());
+        let (tx, n, c, garder) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone(), self.garder_plein());
         std::thread::spawn(move || {
             let Some(mut plein) = crate::capture::prendre(ecran, ecran) else { return };
             plein.coller(&net);
-            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4)), None));
+            let e4 = Arc::new(plein.reduite(4));
+            let _ = tx.send(MsgVerre::Ecran(n, e4, None, garder.then(|| Arc::new(plein))));
             c.request_repaint();
         });
+    }
+
+    /// L'accueil voudra l'écran pleine taille (fond net) : la capture entière est gardée.
+    fn garder_plein(&self) -> bool {
+        self.cle_verre(true).is_some_and(|k| fond_net(k.fond.flou))
     }
 
     /// Écran entier capturé au raccourci de l'accueil (avant que la fenêtre ne le couvre).
@@ -1282,10 +1305,11 @@ impl App {
         if !self.capture_active || self.net.is_some() {
             return;
         }
-        let (tx, n, c, z) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone(), self.zone);
+        let (tx, n, c, z, garder) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone(), self.zone, self.garder_plein());
         std::thread::spawn(move || {
             let net = Arc::new(plein.rogner(z.0, z.1, z.2, z.3));
-            let _ = tx.send(MsgVerre::Ecran(n, Arc::new(plein.reduite(4)), Some(net)));
+            let e4 = Arc::new(plein.reduite(4));
+            let _ = tx.send(MsgVerre::Ecran(n, e4, Some(net), garder.then(|| Arc::new(plein))));
             c.request_repaint();
         });
     }
@@ -1314,6 +1338,7 @@ impl App {
         self.capture_active = false;
         self.net = None;
         self.ecran4 = None;
+        self.ecran_plein = None;
         self.verre_barre = None;
         self.verre_accueil = None;
         self.ombre = None;
@@ -1349,35 +1374,37 @@ impl App {
         if pret.as_ref().is_some_and(|(c, _)| *c == cle) || self.verre_en_cours.contains(&cle) {
             return;
         }
-        let (img, w, h) = if accueil {
-            let (Some(e), Some(p)) = (self.ecran4.clone(), self.vitre_ecran()) else { return };
-            // à demi-taille : 4 fois moins de travail, l'agrandissement d'un fond flou ne se voit pas
-            (Some(e), p.0.div_ceil(2), p.1.div_ceil(2))
-        } else {
-            let Some(n) = self.net.clone() else { return };
-            let (w, h) = (n.w, n.h);
+        if accueil {
+            let (Some(e), Some((w, h))) = (self.ecran4.clone(), self.vitre_ecran()) else { return };
+            // fond net : depuis l'écran pleine taille, à pleine taille ; sinon à demi-taille
+            // (4 fois moins de travail, l'agrandissement d'un fond flou ne se voit pas)
+            let plein = self.ecran_plein.clone().filter(|_| fond_net(cle.fond.flou));
             self.verre_en_cours.push(cle.clone());
             let (tx, c) = (self.tx_verre.clone(), self.ctx.clone());
             std::thread::spawn(move || {
                 let t0 = Instant::now();
-                let k = if verre_net(cle.fond.flou_verre) { 1 } else { 4 };
-                let calques = socle::theme::fond::preparer(&n.reduite(k), w, h, &cle.fond, cle.teintes);
+                let calques = match plein {
+                    Some(p) => socle::theme::fond::preparer(&p.en_image(), w, h, &cle.fond, cle.teintes),
+                    None => socle::theme::fond::preparer(&e, w.div_ceil(2), h.div_ceil(2), &cle.fond, cle.teintes),
+                };
                 if std::env::var_os("LANCEUR_MESURE").is_some() {
-                    eprintln!("verre de la barre : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+                    eprintln!("verre de l'accueil : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
                 }
                 let _ = tx.send(MsgVerre::Calques(cle, calques));
                 c.request_repaint();
             });
             return;
-        };
-        let Some(img) = img else { return };
+        }
+        let Some(n) = self.net.clone() else { return };
+        let (w, h) = (n.w, n.h);
         self.verre_en_cours.push(cle.clone());
         let (tx, c) = (self.tx_verre.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let calques = socle::theme::fond::preparer(&img, w, h, &cle.fond, cle.teintes);
+            let k = if verre_net(cle.fond.flou_verre) { 1 } else { 4 };
+            let calques = socle::theme::fond::preparer(&n.reduite(k), w, h, &cle.fond, cle.teintes);
             if std::env::var_os("LANCEUR_MESURE").is_some() {
-                eprintln!("verre de l'accueil : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+                eprintln!("verre de la barre : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
             }
             let _ = tx.send(MsgVerre::Calques(cle, calques));
             c.request_repaint();
@@ -1392,8 +1419,9 @@ impl App {
     /// Verres reçus des threads ; impose au socle celui de la vue affichée.
     fn suivre_verre(&mut self, msg: MsgVerre) {
         match msg {
-            MsgVerre::Ecran(n, e, net) if n == self.capture_n => {
+            MsgVerre::Ecran(n, e, net, plein) if n == self.capture_n => {
                 self.ecran4 = Some(e);
+                self.ecran_plein = plein;
                 if let Some(net) = net.filter(|_| self.net.is_none()) {
                     self.voile = self.voile_de(&net);
                     self.net = Some(net);
@@ -1405,7 +1433,10 @@ impl App {
                 if self.cle_verre(cle.accueil).as_ref() == Some(&cle) {
                     let v = Some((cle.clone(), Arc::new(c)));
                     if cle.accueil {
-                        self.dernier_accueil = v.clone();
+                        // seul un verre flou (demi-taille) sert de « dernier » : un bureau net
+                        // périmé se verrait, et il pèserait 4 fois plus fenêtre cachée
+                        let demi = self.vitre_ecran().map(|(w, h)| (w.div_ceil(2), h.div_ceil(2)));
+                        self.dernier_accueil = v.clone().filter(|(_, k)| Some((k.w, k.h)) == demi);
                         self.verre_accueil = v;
                     } else {
                         self.verre_barre = v;
@@ -1425,18 +1456,44 @@ impl App {
         }
         let cle_v = self.cle_verre(self.accueil);
         let voulu = if self.accueil { &self.verre_accueil } else { &self.verre_barre };
-        let voulu = voulu.as_ref().filter(|(c, _)| Some(c) == cle_v.as_ref());
+        // une coquille vide (verre cédé au socle) n'est jamais imposée de nouveau
+        let voulu = voulu.as_ref().filter(|(c, v)| Some(c) == cle_v.as_ref() && (!v.base.is_empty() || self.impose.as_ref() == Some(c)));
         // accueil sans verre frais : le dernier, s'il a les mêmes réglages et la taille de l'écran
         let demi = self.vitre_ecran().map(|(w, h)| (w.div_ceil(2), h.div_ceil(2)));
         let voulu = voulu.or_else(|| {
             self.dernier_accueil.as_ref().filter(|(c, k)| self.accueil && cle_v.as_ref().is_some_and(|v| v.fond == c.fond && v.teintes == c.teintes) && Some((k.w, k.h)) == demi)
         });
-        let cle = voulu.map(|(c, _)| c.clone());
+        let voulu = voulu.cloned();
+        let cle = voulu.as_ref().map(|(c, _)| c.clone());
         if cle != self.impose {
-            let calques = voulu.map(|(_, c)| copie(c));
+            self.reprendre_accueil();
+            let calques = voulu.map(|(k, c)| {
+                // verre de l'accueil pleine taille (~60 Mo sur un grand écran) : cédé au socle
+                // sans copie ; il ne reste ici qu'une coquille vide, remplie de nouveau
+                // (`reprendre_accueil`) si un autre verre le remplace pendant la même ouverture
+                match self.verre_accueil.as_mut().filter(|(a, v)| *a == k && Arc::ptr_eq(v, &c) && fond_net(k.fond.flou)) {
+                    Some((_, v)) => {
+                        drop(c);
+                        let coquille = Arc::new(coquille(v));
+                        Arc::try_unwrap(std::mem::replace(v, coquille)).unwrap_or_else(|a| copie(&a))
+                    }
+                    None => copie(&c),
+                }
+            });
             self.impose = cle;
             self.hab.imposer_calques(&self.ctx, calques);
             self.pal = *self.hab.palette();
+        }
+    }
+
+    /// Le verre de l'accueil cédé au socle va être remplacé : on en reprend une copie.
+    fn reprendre_accueil(&mut self) {
+        if let (Some(i), Some((k, v))) = (&self.impose, &mut self.verre_accueil)
+            && i == k
+            && v.base.is_empty()
+            && let Some(c) = self.hab.calques()
+        {
+            *v = Arc::new(copie(c));
         }
     }
 

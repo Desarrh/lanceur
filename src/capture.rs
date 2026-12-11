@@ -95,6 +95,15 @@ impl Capture {
         Capture { x: x0, y: y0, w: cw as u32, h: ch as u32, px }
     }
 
+    /// En image RGBA pleine taille pour `fond::preparer` (accueil net).
+    pub fn en_image(&self) -> image::RgbaImage {
+        let mut out = Vec::with_capacity(self.px.len() * 4);
+        for &v in &self.px {
+            out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]);
+        }
+        image::RgbaImage::from_raw(self.w, self.h, out).unwrap_or_default()
+    }
+
     /// Réduction par moyenne de blocs `k × k` (rapide), en image RGBA pour `fond::preparer`.
     pub fn reduite(&self, k: u32) -> image::RgbaImage {
         let k = k.max(1);

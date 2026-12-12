@@ -2,6 +2,8 @@
 
 **[⬇ Télécharger Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)** · **[⬇ Download Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)**
 
+Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Launcher page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/lanceur.md)
+
 Keyboard launcher bar for Windows: press **Alt+Space**, type two letters, press Enter.
 Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon, starts with Windows), ~0 % CPU at rest.
 

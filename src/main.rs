@@ -301,7 +301,7 @@ impl Runner {
         let mut raw = gfx.egui.take_egui_input(&gfx.window);
         socle::testmode::prepare_input(&mut raw);
         let tm = Instant::now();
-        let mut out = self.ctx.run_ui(raw, |ui| {
+        let out = self.ctx.run_ui(raw, |ui| {
             app.tick();
             if self.visible {
                 app.handle_keys();
@@ -317,7 +317,6 @@ impl Runner {
             fond::suspendre(self.suspendu);
         }
         if self.visible {
-            app.hab.contour_texte(&self.ctx, &mut out.shapes);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             if gfx.surface.resize(w, h).is_ok() && let Ok(mut buf) = gfx.surface.buffer_mut() {
                 let t1 = Instant::now();

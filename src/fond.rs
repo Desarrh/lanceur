@@ -210,8 +210,10 @@ unsafe fn tray(hwnd: HWND, op: u32) {
         nid.uID = 1;
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        // Icône n° 1 de l'exe (posée par winresource), sinon l'icône générique.
-        nid.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
+        // Icône n° 1 de l'exe (posée par winresource), à la petite taille de la zone de notification
+        // (16, 20 ou 24 px selon l'échelle : chaque taille est dessinée dans l'ico), sinon l'icône générique.
+        let t = GetSystemMetrics(SM_CXSMICON);
+        nid.hIcon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as _, IMAGE_ICON, t, t, LR_SHARED) as HICON;
         if nid.hIcon.is_null() {
             nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }

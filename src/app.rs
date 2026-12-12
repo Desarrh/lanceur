@@ -254,7 +254,7 @@ fn donnees_test() -> Option<Donnees> {
         index.push(&it.nom, 0);
     }
     let x = |n: &str| Some(std::path::PathBuf::from(format!("{n}.exe")));
-    let apps = Apps { code: x("Code"), wt: x("wt"), tube: x("Tube"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
+    let apps = Apps { code: x("Code"), wt: x("wt"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
     Some(Donnees { items: t.items, index, projets: t.projets, apps, taux: Default::default() })
 }
 

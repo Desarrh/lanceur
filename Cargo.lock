@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "lanceur"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2194,8 +2194,8 @@ dependencies = [
 
 [[package]]
 name = "socle"
-version = "0.3.2"
-source = "git+https://github.com/Desarrh/socle?tag=v0.3.2#7ff0ca70323bb98fe04c8045e985d754c7d03069"
+version = "0.4.0"
+source = "git+https://github.com/Desarrh/socle?tag=v0.4.0#b9e18f7f765b36e361c759717b285de072cd0fb7"
 dependencies = [
  "egui",
  "image",

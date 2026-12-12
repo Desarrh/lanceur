@@ -13,7 +13,24 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const APP: &str = "Lanceur";
+pub const ANCIEN: &str = "Lanceur";
+pub const NOUVEAU: &str = "Launcher";
+static NOM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+fn renommage_force() -> bool {
+    std::env::var_os("SOCLE_RENOMMAGE").is_some_and(|v| v == "1")
+}
+
+/// Tout au début de `main` : déplace les données de l'ancien nom Lanceur (hors mode test, sauf
+/// `SOCLE_RENOMMAGE=1`). Le nom renvoyé sert à tout pendant la session.
+pub fn init_nom() -> &'static str {
+    *NOM.get_or_init(|| if !socle::testmode::enabled() || renommage_force() { socle::instance::renommage(ANCIEN, NOUVEAU) } else { NOUVEAU })
+}
+
+/// Nom des dossiers et de l'instance : Launcher (Lanceur si l'ancien tourne encore ou si la copie a échoué).
+pub fn app() -> &'static str {
+    NOM.get().copied().unwrap_or(NOUVEAU)
+}
 /// Textes anglais (la clé est le texte français).
 const EN: &str = include_str!("../lang/en.txt");
 
@@ -69,7 +86,7 @@ mod accueil;
 
 /// Où écrire réglages et caches : jamais dans ceux de l'utilisateur en mode test (règle n° 0).
 pub fn ecriture() -> &'static str {
-    if socle::testmode::enabled() { "LanceurTest" } else { APP }
+    if socle::testmode::enabled() && !renommage_force() { "LauncherTest" } else { app() }
 }
 
 /// Le lanceur est rose (identité `LANCEUR`) : l'accent n'est pas tiré du fond d'écran par défaut.
@@ -105,10 +122,10 @@ const PREFIXES: &[(&str, &str, socle::icons::Icon)] = &[
     ("p", "Jeux", socle::icons::Icon::Gamepad),
     ("d", "Projets", socle::icons::Icon::Code),
     ("y", "Tube", socle::icons::Icon::Play),
-    ("v", "Mémoire", socle::icons::Icon::History),
-    ("t", "Tâches", socle::icons::Icon::Check),
-    ("n", "Pénombre", socle::icons::Icon::Moon),
-    ("k", "Vigie", socle::icons::Icon::Bolt),
+    ("v", "Clip", socle::icons::Icon::History),
+    ("t", "Tasks", socle::icons::Icon::Check),
+    ("n", "Control", socle::icons::Icon::Moon),
+    ("k", "Lookout", socle::icons::Icon::Bolt),
     ("c", "Claude", socle::icons::Icon::Terminal),
     ("g", "Google", socle::icons::Icon::Link),
     ("yt", "YouTube", socle::icons::Icon::Play),
@@ -133,7 +150,7 @@ fn section(r: &Res) -> &str {
         Ico::Dossier | Ico::Fichier => tr!("Fichiers"),
         Ico::Code | Ico::Terminal | Ico::Git if r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) => tr!("Projets"),
         Ico::Claude => tr!("Sessions Claude"),
-        Ico::Memoire => "Mémoire",
+        Ico::Memoire => "Clip",
         Ico::Tache => tr!("Tâches"),
         Ico::Video => "Tube",
         Ico::Web => "Web",
@@ -165,7 +182,7 @@ fn charger_icone(k: &str, jaq: &std::path::Path, steam: Option<&std::path::Path>
     crate::icones::jaquette(cle, url, steam, appid, jaq, 52, 76)
 }
 
-pub static UPDATER: socle::update::Updater = socle::update::Updater { repo: "Desarrh/lanceur", current: env!("CARGO_PKG_VERSION"), asset_suffix: "windows-x64.zip", exe_name: Some("Lanceur.exe") };
+pub static UPDATER: socle::update::Updater = socle::update::Updater { repo: "Desarrh/launcher", current: env!("CARGO_PKG_VERSION"), asset_suffix: "windows-x64.zip", exe_name: Some("Launcher.exe") };
 
 fn vrai() -> bool {
     true
@@ -205,7 +222,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
-        snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ».").into());
+        snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ».").into());
         Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
@@ -214,7 +231,7 @@ impl Settings {
     /// Mode test : les réglages de test s'ils existent (captures), sinon les vrais, en lecture.
     pub fn load() -> Self {
         let test = socle::settings::path(ecriture());
-        socle::settings::load(if test.exists() { ecriture() } else { APP })
+        socle::settings::load(if test.exists() { ecriture() } else { app() })
     }
 }
 
@@ -411,11 +428,14 @@ impl App {
         let mut hab = Habillage::new(ctx, socle::theme::identite::LANCEUR, s.apparence.clone(), socle::theme::system_dark(ctx));
         if socle::testmode::enabled() {
             // Captures : `LANCEUR_FOND` (image fournie avec Windows) tient lieu d'écran derrière la fenêtre.
-            hab.set_dossier_cache("LanceurTest");
+            hab.set_dossier_cache("LauncherTest");
             // thèmes partagés et niveau du Centre : jamais ceux de l'utilisateur (règle n° 0)
-            let t = std::env::temp_dir().join("LanceurTest");
+            let t = std::env::temp_dir().join("LauncherTest");
             hab.set_dossier_socle(t.join("Socle"));
             hab.set_fichier_centre(std::env::var_os("LANCEUR_CENTRE").map_or_else(|| t.join("niveau-ecran.txt"), Into::into));
+        } else if app() != NOUVEAU {
+            // ancien nom gardé pour cette session (Lanceur tourne encore ou copie échouée)
+            hab.set_dossier_cache(app());
         }
         let pal = *hab.palette();
         let (tx, rx) = channel();
@@ -425,7 +445,7 @@ impl App {
         {
             let (tx, c) = (tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let jaq = socle::paths::cache_dir(APP).join("jaquettes");
+                let jaq = socle::paths::cache_dir(app()).join("jaquettes");
                 let _ = std::fs::create_dir_all(&jaq);
                 let steam = sources::steam_path();
                 while let Ok(k) = rx_ico.recv() {
@@ -450,7 +470,7 @@ impl App {
             i: 0,
             confirm: None,
             sel: None,
-            msg: socle::crash::pending_toast(APP, APP).map(|m| (m, true)),
+            msg: socle::crash::pending_toast(app(), "Launcher").map(|m| (m, true)),
             asyncs: HashMap::new(),
             en_cours: HashSet::new(),
             tx,
@@ -727,7 +747,7 @@ impl App {
         let t = self.texte();
         if self.prefixe.is_none() && t.trim().chars().count() >= 3 {
             for c in self.hab.commandes().into_iter().filter(|c| c.enabled && mots_commencent(&format!("{} {}", c.group, c.label), t.trim())) {
-                res.push(Res::new(Ico::Commande, c.label, tr!("Lanceur · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
+                res.push(Res::new(Ico::Commande, c.label, tr!("Launcher · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
         }
         // Barre vide : les épinglés d'abord (sans doublon dans les récents).
@@ -750,7 +770,7 @@ impl App {
         }
         res.sort_by_key(|r| ordre.iter().position(|s| s == section(r)));
         if self.vide() && let Some(m) = &self.maj {
-            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour le Lanceur ({v})", v = m.version), "", Action::Rien).cle("maj"));
+            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour Launcher ({v})", v = m.version), "", Action::Rien).cle("maj"));
         }
         let texte = self.texte();
         if self.q_calc.as_deref() != Some(texte.as_str()) {
@@ -1011,7 +1031,7 @@ impl App {
             }
             Action::Sys(Sys::Reglages) => {
                 self.flush();
-                let p = socle::settings::path(APP);
+                let p = socle::settings::path(ecriture());
                 let _ = crate::sysw::open(&p.to_string_lossy(), None, None);
                 self.cacher = true;
                 return;
@@ -1985,7 +2005,7 @@ impl App {
             entree("barre", tr!("Barre"), RACCOURCI_BARRE, &self.s.raccourci_barre),
             entree("accueil", tr!("Accueil"), RACCOURCI_ACCUEIL, &self.s.raccourci_accueil),
         ];
-        if let Some(i) = editeur(ui, &self.pal, id_raccourcis(), "Lanceur", &mut liste) {
+        if let Some(i) = editeur(ui, &self.pal, id_raccourcis(), "Launcher", &mut liste) {
             let v = liste[i].texte().unwrap_or_default();
             let cible = if i == 0 { crate::fond::Cible::Barre } else { crate::fond::Cible::Accueil };
             match cible {
@@ -2031,7 +2051,7 @@ fn mots_commencent(texte: &str, q: &str) -> bool {
 /// Nom d'un préfixe sous la barre : en minuscules comme sur la maquette (sauf les noms d'apps).
 fn libelle_puce(lib: &str) -> String {
     let t = tr!(lib);
-    if ["Tube", "Mémoire", "Pénombre", "Vigie", "Claude"].contains(&lib) { t.to_string() } else { t.to_lowercase() }
+    if ["Tube", "Clip", "Tasks", "Control", "Lookout", "Claude"].contains(&lib) { t.to_string() } else { t.to_lowercase() }
 }
 
 fn gras(t: f32) -> FontId {
@@ -2185,7 +2205,7 @@ mod tests {
         // Textes passés par une variable : invisibles pour `missing`.
         let variables = PREFIXES.iter().map(|p| p.1).chain(["Snippets", "Jour", "Soir", "Nuit", "Grotte", "o", "Ko", "Mo", "Go", "To", "j", "sem", "an", "tasse"]);
         // Identiques dans les deux langues : pas besoin d'une ligne.
-        let pareils = ["Tube", "Mémoire", "Pénombre", "Vigie", "Claude", "Google", "YouTube", "GitHub", "Snippets"];
+        let pareils = ["Tube", "Clip", "Tasks", "Control", "Lookout", "Claude", "Google", "YouTube", "GitHub", "Snippets"];
         for k in variables.filter(|k| !pareils.contains(k)) {
             assert!(EN.lines().any(|l| l.starts_with(&format!("{k} = "))), "sans anglais : {k}");
         }
@@ -2215,5 +2235,26 @@ mod tests {
         let d = Donnees { items: vec![], index: socle::fuzzy::Index::new(), projets: vec![], apps: Apps::default(), taux: Default::default() };
         let mut s = Settings::default();
         assert!(App::action_directe(&d, &mut s, "volume").is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests_renommage {
+    /// Faux profil : `%APPDATA%\\Lanceur` et `%LOCALAPPDATA%\\Lanceur` → Launcher, ancien en `.migre`.
+    #[test]
+    fn migration_lanceur_vers_launcher() {
+        let t = std::env::temp_dir().join(format!("launcher-migration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (roam, local) = (t.join("Roaming"), t.join("Local"));
+        std::fs::create_dir_all(roam.join(super::ANCIEN)).unwrap();
+        std::fs::create_dir_all(local.join(super::ANCIEN).join("jaquettes")).unwrap();
+        std::fs::write(roam.join(super::ANCIEN).join("settings.json"), b"{\"langue\":\"fr\"}").unwrap();
+        std::fs::write(local.join(super::ANCIEN).join("jaquettes").join("a.png"), b"png").unwrap();
+        let m = socle::paths::migrer_dans(&[roam.clone(), local.clone()], super::ANCIEN, super::NOUVEAU);
+        assert!(!matches!(m, socle::paths::Migration::Echec(_)));
+        assert_eq!(std::fs::read(roam.join("Launcher").join("settings.json")).unwrap(), b"{\"langue\":\"fr\"}");
+        assert_eq!(std::fs::read(local.join("Launcher").join("jaquettes").join("a.png")).unwrap(), b"png");
+        assert!(roam.join("Lanceur.migre").is_dir() && local.join("Lanceur.migre").is_dir() && !roam.join("Lanceur").exists());
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

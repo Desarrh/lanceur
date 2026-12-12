@@ -63,10 +63,12 @@ fn claude() -> Option<PathBuf> {
 pub fn detecter() -> Apps {
     let dev = crate::sources::racine_dev();
     let tube = existe(dev.join("tube\\dist\\Tube.exe"));
-    let vigie = existe(dev.join("vigie\\dist\\Vigie.exe"));
-    let memoire = existe(dev.join("memoire\\dist\\Memoire.exe"));
-    let bilan = existe(dev.join("bilan\\dist\\Bilan.exe"));
-    let taches = existe(dev.join("taches\\dist\\Taches.exe"));
+    // applis renommées : nouvel exe d'abord, puis l'ancien nom
+    let un_de = |dossier: &str, noms: [&str; 2]| noms.iter().find_map(|n| existe(dev.join(dossier).join("dist").join(n)));
+    let vigie = un_de("vigie", ["Lookout.exe", "Vigie.exe"]);
+    let memoire = un_de("memoire", ["Clip.exe", "Memoire.exe"]);
+    let bilan = un_de("bilan", ["Recap.exe", "Bilan.exe"]);
+    let taches = un_de("taches", ["Tasks.exe", "Taches.exe"]);
     let penombre = existe(dev.join("penombre\\dist\\Penombre.exe"));
     let a_mot = |exe: &Option<PathBuf>, cle: &str, mot: &str| exe.as_deref().and_then(|e| marqueur(e, cle)).is_some_and(|m| m.split_whitespace().any(|x| x == mot));
     let local = env("LOCALAPPDATA").unwrap_or_default();
@@ -121,7 +123,7 @@ pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
 fn memoire(q: &str, apps: &Apps) -> Vec<Res> {
     let Some(exe) = &apps.memoire else { return vec![] };
     let Ok((0, out)) = sysw::run_capture(exe, &["--chercher", q, "--json", "--max", "20"], Duration::from_millis(1500)) else {
-        return vec![Res::new(Ico::Memoire, tr!("Mémoire ne répond pas"), "", Action::Rien)];
+        return vec![Res::new(Ico::Memoire, tr!("Clip ne répond pas"), "", Action::Rien)];
     };
     let Ok(j) = serde_json::from_str::<serde_json::Value>(ligne(&out).as_str()) else { return vec![] };
     let mut v: Vec<Res> = j
@@ -142,7 +144,7 @@ fn memoire(q: &str, apps: &Apps) -> Vec<Res> {
         })
         .unwrap_or_default();
     if v.is_empty() {
-        v.push(Res::new(Ico::Memoire, tr!("Mémoire : rien pour « {q} »", q = q), "", Action::Rien));
+        v.push(Res::new(Ico::Memoire, tr!("Clip : rien pour « {q} »", q = q), "", Action::Rien));
     }
     v
 }
@@ -195,7 +197,7 @@ fn ram(apps: &Apps) -> Vec<Res> {
         }
     }
     if let Some(vg) = &apps.vigie {
-        v.push(Res::new(Ico::Jauge, tr!("Ouvrir Vigie"), tr!("Gestionnaire de tâches"), Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
+        v.push(Res::new(Ico::Jauge, tr!("Ouvrir Lookout"), tr!("Gestionnaire de tâches"), Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
     }
     v
 }
@@ -219,8 +221,8 @@ fn penombre_etat(apps: &Apps) -> Vec<Res> {
     if let Some(p) = j.get("prochaine").and_then(|x| x.as_str()) {
         sous.push(tr!("prochaine bascule {h}", h = p));
     }
-    let mut r = Res::new(Ico::Jauge, tr!("Pénombre : {n}", n = niveau), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
-    r.section = Some("Pénombre".into());
+    let mut r = Res::new(Ico::Jauge, tr!("Control : {n}", n = niveau), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
+    r.section = Some("Control".into());
     vec![r]
 }
 
@@ -257,9 +259,9 @@ fn bilan(apps: &Apps) -> Vec<Res> {
     };
     let mut v = vec![];
     if !l.is_empty() {
-        v.push(Res::new(Ico::Jauge, l.clone(), tr!("Bilan · Entrée copie"), Action::Copier(l)));
+        v.push(Res::new(Ico::Jauge, l.clone(), tr!("Recap · Entrée copie"), Action::Copier(l)));
     }
-    v.push(Res::new(Ico::Jauge, tr!("Ouvrir Bilan"), tr!("La semaine en détail"), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
+    v.push(Res::new(Ico::Jauge, tr!("Ouvrir Recap"), tr!("La semaine en détail"), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
     v
 }
 
@@ -410,7 +412,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
             let (code, out) = sysw::run_capture(Path::new(exe), &a, Duration::from_secs(15))?;
             let l = ligne(&out);
             if code != 0 && args.first().map(String::as_str) == Some("--copier") {
-                return Err(tr!("Mémoire n'a pas copié cet élément (protégé ou disparu)").into());
+                return Err(tr!("Clip n'a pas copié cet élément (protégé ou disparu)").into());
             }
             if code != 0 {
                 return Err(if l.is_empty() { tr!("échec (code {code})", code = code) } else { l });
@@ -438,7 +440,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
 
 /// Taux de change BCE : lus dans le cache, rafraîchis une fois par jour par curl.exe (fourni avec Windows).
 pub fn taux(rafraichir: bool) -> crate::calc::Rates {
-    let f = socle::paths::cache_dir("Lanceur").join("taux-bce.xml");
+    let f = socle::paths::cache_dir(crate::app::app()).join("taux-bce.xml");
     let vieux = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d > Duration::from_secs(86_400));
     if rafraichir && vieux {
         let curl = env("SystemRoot").unwrap_or_else(|| PathBuf::from("C:\\Windows")).join("System32\\curl.exe");

@@ -81,7 +81,7 @@ fn textes() -> [String; 2] {
 
 /// Infobulle de l'icône : « Lanceur (Alt+Espace) » et, sur une 2e ligne, le raccourci de l'accueil.
 pub fn infobulle(barre: &str, accueil: &str) -> String {
-    let mut s = if barre.is_empty() { tr!("Lanceur").to_string() } else { tr!("Lanceur ({r})", r = socle::i18n::keys(barre)) };
+    let mut s = if barre.is_empty() { tr!("Launcher").to_string() } else { tr!("Launcher ({r})", r = socle::i18n::keys(barre)) };
     if !accueil.is_empty() {
         s += "\n";
         s += &tr!("Accueil ({r})", r = socle::i18n::keys(accueil));
@@ -435,16 +435,16 @@ mod tests {
 
     #[test]
     fn infobulle_suit_les_raccourcis() {
-        assert_eq!(infobulle("Alt+Espace", "Alt+Maj+Espace"), "Lanceur (Alt+Espace)\nAccueil (Alt+Maj+Espace)");
-        assert_eq!(infobulle("Ctrl+Alt+K", "Win+Maj+Espace"), "Lanceur (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
-        assert_eq!(infobulle("", ""), "Lanceur");
+        assert_eq!(infobulle("Alt+Espace", "Alt+Maj+Espace"), "Launcher (Alt+Espace)\nAccueil (Alt+Maj+Espace)");
+        assert_eq!(infobulle("Ctrl+Alt+K", "Win+Maj+Espace"), "Launcher (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
+        assert_eq!(infobulle("", ""), "Launcher");
         assert_eq!(libelle("Ouvrir", "Ctrl+Alt+K"), "Ouvrir (Ctrl+Alt+K)");
         assert_eq!(libelle("Accueil", ""), "Accueil");
         // changement dans l'éditeur → texte retenu pour l'icône (fenêtre du fond absente en test)
         changer_raccourci(Cible::Barre, "Ctrl+Alt+K");
         changer_raccourci(Cible::Accueil, " Win+Maj+Espace ");
         let [b, a] = textes();
-        assert_eq!(infobulle(&b, &a), "Lanceur (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
+        assert_eq!(infobulle(&b, &a), "Launcher (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
         assert!(infobulle(&b, &a).encode_utf16().count() < 128, "tient dans szTip");
         // l'ancien réglage Win+… reste un raccourci global valable
         assert_eq!(analyser("Win+Maj+Espace"), Some((MOD_WIN | MOD_SHIFT, VK_SPACE as u32)));

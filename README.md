@@ -1,10 +1,10 @@
-# Lanceur
+# Launcher
 
-**[⬇ Télécharger Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)** · **[⬇ Download Lanceur.exe](https://github.com/Desarrh/lanceur/releases/latest/download/Lanceur.exe)**
+**[⬇ Télécharger Launcher.exe](https://github.com/Desarrh/launcher/releases/latest/download/Launcher.exe)** · **[⬇ Download Launcher.exe](https://github.com/Desarrh/launcher/releases/latest/download/Launcher.exe)**
 
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Launcher page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/lanceur.md)
 
-Keyboard launcher bar for Windows: press **Alt+Space**, type two letters, press Enter.
+Keyboard launcher bar for Windows (formerly Lanceur): press **Alt+Space**, type two letters, press Enter.
 Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon, starts with Windows), ~0 % CPU at rest.
 
 What it finds and does:
@@ -18,7 +18,7 @@ What it finds and does:
 - **Home screen**: press **Alt+Space again** while the bar is open, or **Alt+Shift+Space** directly (configurable in the home screen settings): full screen, separate cards over your blurred desktop: large *Resume* cards (cover art of your recent games and apps), pinned then most-launched apps, today's screen and gaming time and this week's commits (Bilan), recent projects, sleep / game mode / lock. Esc goes back to the bar.
 - **Pins**: right-click a result (or Ctrl+P) to pin an app, a game or a folder; pins come first in the empty bar and on the home screen, in the order you pinned them.
 - **Appearance**: the bar is a pane of glass that blurs what is really behind it (desktop and windows, captured in memory just before it opens, never saved). Opacity goes down to 0 % (*Settings* on the home screen, or type `glass` / `verre` in the bar). Theme (dark, light or like Windows; dark by default), blur, accent and animations are in the same place; an image or a folder dropped on the bar becomes the background seen through it.
-- Headless: `Lanceur.exe --action "<query>"` runs the first result without UI (for a Stream Deck). Files and folders are not searched in this mode.
+- Headless: `Launcher.exe --action "<query>"` runs the first result without UI (for a Stream Deck). Files and folders are not searched in this mode.
 
 ## English and French
 

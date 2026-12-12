@@ -276,7 +276,7 @@ impl App {
             let tt = self.hab.apparence.taille_texte.max(1.0);
             let carte = Rect::from_min_size(pos2(rx - 430.0 * tt, s.top() + 40.0), vec2(430.0 * tt, 92.0 * tt));
             self.plaque(ui, carte, self.coin(18.0), &p);
-            let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text("Bilan");
+            let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text("Recap");
             anim::fond(ui, carte.shrink(1.0), &rep, false, p.hover_bg, p.sel_bg, cr(self.coin(18.0)));
             match b.chiffres {
                 // maquette B : écran et jeu du jour (jauge sur 8 h au moins), commits de la semaine ;
@@ -309,7 +309,7 @@ impl App {
             if rep.clicked()
                 && let Some(exe) = &self.d.apps.bilan
             {
-                let r = Res::new(Ico::Jauge, "Bilan", "", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
+                let r = Res::new(Ico::Jauge, "Recap", "", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
                 self.lancer(r);
                 return;
             }

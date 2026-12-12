@@ -399,7 +399,7 @@ impl ApplicationHandler<Evt> for Runner {
             return;
         }
         let mut attrs = Window::default_attributes()
-            .with_title("Lanceur")
+            .with_title("Launcher")
             .with_inner_size(LogicalSize::new(app::LARGEUR + 2.0 * app::MARGE, 200.0))
             .with_decorations(false)
             .with_resizable(false)
@@ -593,21 +593,22 @@ fn main() {
     if socle::testmode::enabled() {
         socle::testmode::low_priority();
     }
-    socle::crash::install(app::APP, env!("CARGO_PKG_VERSION"));
+    app::init_nom();
+    socle::crash::install(app::app(), env!("CARGO_PKG_VERSION"));
     app::langue(""); // langue de Windows en attendant les réglages
 
     // `Lanceur.exe --action "texte"` : exécute sans interface (Stream Deck). Transmis à l'instance
     // ouverte si elle existe (son index est chaud), sinon fait ici puis quitte.
     if let Some(i) = args.iter().position(|a| a == "--action") {
         let q = args.get(i + 1).cloned().unwrap_or_default();
-        if !socle::testmode::enabled() && let socle::instance::Start::Forwarded = socle::instance::start(app::APP, &["--action".into(), q.clone()]) {
+        if !socle::testmode::enabled() && let socle::instance::Start::Forwarded = socle::instance::start(app::app(), &["--action".into(), q.clone()]) {
             return;
         }
         let mut s = app::Settings::load();
         app::langue(&s.langue);
         let d = app::charger(false);
         let r = app::App::action_directe(&d, &mut s, &q);
-        let _ = socle::settings::save(app::APP, &s);
+        let _ = socle::settings::save(app::ecriture(), &s);
         match r {
             Ok(m) => {
                 if let Some(m) = m {
@@ -631,7 +632,7 @@ fn main() {
     // Déjà lancé : le 2e lancement ouvre la barre de l'instance existante.
     let mut instance = None;
     // Règle n° 0 : une instance de test ne parle jamais à la vraie (elle lui ferait ouvrir la barre).
-    let start = if socle::testmode::enabled() { socle::instance::Start::Alone } else { socle::instance::start(app::APP, &args) };
+    let start = if socle::testmode::enabled() { socle::instance::Start::Alone } else { socle::instance::start(app::app(), &args) };
     match start {
         socle::instance::Start::Forwarded if !after_update => return,
         socle::instance::Start::Primary(i) => instance = Some(i),

@@ -216,23 +216,23 @@ pub fn commandes(apps: &Apps) -> Vec<Res> {
         Res::new(Ico::Son, tr!("Muet"), tr!("Son · couper ou remettre"), Action::Sys(Sys::Muet)).cle("cmd:Muet"),
         Res::new(Ico::Son, tr!("Volume"), tr!("Son · tape « vol 30 »"), Action::Remplir("vol ".into())).cle("cmd:Volume"),
         Res::new(Ico::Son, tr!("Sortie audio"), tr!("Son · changer de périphérique"), Action::Remplir(format!("{} ", tr!("sortie")))).cle("cmd:Sortie audio"),
-        Res::new(Ico::Commande, tr!("Accueil du Lanceur"), tr!("Plein écran : reprendre, fréquents, projets · Alt+Espace deux fois"), Action::Sys(Sys::Accueil)).cle("cmd:Accueil du Lanceur"),
-        Res::new(Ico::Commande, tr!("Paramètres du Lanceur"), tr!("Ouvre settings.json (snippets, réglages)"), Action::Sys(Sys::Reglages)).cle("cmd:Paramètres du Lanceur"),
-        Res::new(Ico::Commande, tr!("Recharger l'index du Lanceur"), tr!("Relit apps, jeux et fichiers"), Action::Sys(Sys::Recharger)).cle("cmd:Recharger l'index du Lanceur"),
-        Res::new(Ico::Commande, tr!("Quitter le Lanceur"), tr!("Ferme l'app (Alt+Espace ne marchera plus)"), Action::Sys(Sys::Quitter)).cle("cmd:Quitter le Lanceur"),
+        Res::new(Ico::Commande, tr!("Accueil de Launcher"), tr!("Plein écran : reprendre, fréquents, projets · Alt+Espace deux fois"), Action::Sys(Sys::Accueil)).cle("cmd:Accueil du Lanceur"),
+        Res::new(Ico::Commande, tr!("Paramètres de Launcher"), tr!("Ouvre settings.json (snippets, réglages)"), Action::Sys(Sys::Reglages)).cle("cmd:Paramètres du Lanceur"),
+        Res::new(Ico::Commande, tr!("Recharger l'index de Launcher"), tr!("Relit apps, jeux et fichiers"), Action::Sys(Sys::Recharger)).cle("cmd:Recharger l'index du Lanceur"),
+        Res::new(Ico::Commande, tr!("Quitter Launcher"), tr!("Ferme l'app (Alt+Espace ne marchera plus)"), Action::Sys(Sys::Quitter)).cle("cmd:Quitter le Lanceur"),
     ];
     // « Langue : English » (« Language: Français » en anglais).
     for (code, nom) in socle::i18n::languages().into_iter().filter(|l| l.0 != socle::i18n::current()) {
-        v.push(Res::new(Ico::Commande, tr!("Langue : {nom}", nom = nom), tr!("Lanceur · changer de langue"), Action::Sys(Sys::Langue(code.into()))).cle(format!("cmd:langue-{code}")));
+        v.push(Res::new(Ico::Commande, tr!("Langue : {nom}", nom = nom), tr!("Launcher · changer de langue"), Action::Sys(Sys::Langue(code.into()))).cle(format!("cmd:langue-{code}")));
     }
     if let Some(vg) = &apps.vigie {
         let e = vg.to_string_lossy().into_owned();
-        v.push(Res::new(Ico::Jeu, tr!("Mode jeu"), tr!("Vigie · endort les apps lourdes, plan performances"), Action::Sortie { exe: e.clone(), args: vec!["--avant-jeu".into()] }).confirmer().cle("cmd:Mode jeu"));
-        v.push(Res::new(Ico::Jeu, tr!("Fin du mode jeu"), tr!("Vigie · réveille les apps, rétablit le plan"), Action::Sortie { exe: e, args: vec!["--apres-jeu".into()] }).cle("cmd:Fin du mode jeu"));
+        v.push(Res::new(Ico::Jeu, tr!("Mode jeu"), tr!("Lookout · endort les apps lourdes, plan performances"), Action::Sortie { exe: e.clone(), args: vec!["--avant-jeu".into()] }).confirmer().cle("cmd:Mode jeu"));
+        v.push(Res::new(Ico::Jeu, tr!("Fin du mode jeu"), tr!("Lookout · réveille les apps, rétablit le plan"), Action::Sortie { exe: e, args: vec!["--apres-jeu".into()] }).cle("cmd:Fin du mode jeu"));
         v.push(Res::new(Ico::Jauge, "RAM", tr!("Mémoire utilisée"), Action::Remplir("ram".into())).cle("cmd:RAM"));
     }
     if apps.bilan_resume {
-        v.push(Res::new(Ico::Jauge, "Bilan", tr!("Résumé de la semaine"), Action::Remplir("bilan".into())).cle("cmd:Bilan"));
+        v.push(Res::new(Ico::Jauge, "Recap", tr!("Résumé de la semaine"), Action::Remplir("bilan".into())).cle("cmd:Bilan"));
     }
     v
 }
@@ -445,10 +445,10 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         }
         "v" if a_espace && cx.apps.memoire_cherche => {
             if reste.chars().count() < 2 {
-                return vec![Res::new(Ico::Memoire, tr!("Mémoire : tape ce que tu cherches"), tr!("Presse-papiers et captures"), Action::Rien)];
+                return vec![Res::new(Ico::Memoire, tr!("Clip : tape ce que tu cherches"), tr!("Presse-papiers et captures"), Action::Rien)];
             }
             let v = asyncs(cx, &Req::Memoire(reste.to_string()), reqs);
-            return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, tr!("Mémoire : recherche…"), reste, Action::Rien)] } else { v };
+            return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, tr!("Clip : recherche…"), reste, Action::Rien)] } else { v };
         }
         "t" if cx.apps.taches_cli => return taches(reste, cx, reqs),
         "n" if cx.apps.penombre_cli => return penombre(reste, cx, reqs),
@@ -485,7 +485,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     if tete == "bilan" && reste.is_empty() && cx.apps.bilan_resume {
         let v = asyncs(cx, &Req::Bilan, reqs);
-        return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Bilan : calcul…"), "", Action::Rien)] } else { v };
+        return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Recap : calcul…"), "", Action::Rien)] } else { v };
     }
 
     // Snippets ;nom
@@ -555,7 +555,7 @@ fn tuer(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     if cx.apps.vigie_dev {
         let v = asyncs(cx, &Req::VigieDev, reqs);
         if v.is_empty() && !reqs.is_empty() {
-            return vec![Res::new(Ico::Tuer, tr!("Vigie : lecture des serveurs…"), "", Action::Rien)];
+            return vec![Res::new(Ico::Tuer, tr!("Lookout : lecture des serveurs…"), "", Action::Rien)];
         }
         let f: Vec<Res> = v
             .into_iter()
@@ -570,7 +570,7 @@ fn tuer(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     match port_q {
         Some(p) => port(p).into_iter().filter(|r| matches!(r.action, Action::Tuer { .. })).collect(),
-        None => vec![Res::new(Ico::Tuer, tr!("Aucun serveur de dev trouvé"), if cx.apps.vigie_dev { tr!("d'après Vigie") } else { tr!("Vigie absente : tape « k :port »") }, Action::Rien)],
+        None => vec![Res::new(Ico::Tuer, tr!("Aucun serveur de dev trouvé"), if cx.apps.vigie_dev { tr!("d'après Lookout") } else { tr!("Lookout absent : tape « k :port »") }, Action::Rien)],
     }
 }
 
@@ -605,7 +605,7 @@ fn penombre(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     let cmd = |titre: String, sous: &str, args: &[&str]| {
         let mut r = Res::new(Ico::Jauge, titre, sous, Action::Sortie { exe: e.clone(), args: args.iter().map(|a| a.to_string()).collect() });
         r.alt = Some(Action::Ouvrir { cible: e.clone(), args: None, dossier: None });
-        r.section = Some("Pénombre".into());
+        r.section = Some("Control".into());
         r
     };
     let q = reste.trim().to_lowercase();
@@ -616,7 +616,7 @@ fn penombre(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     let nombre = q.trim_end_matches('%').trim();
     if !q.is_empty() && (nombre.parse::<u8>().is_ok() || (q.starts_with(['+', '-']) && q.parse::<i32>().is_ok())) {
         let titre = if q.starts_with(['+', '-']) { tr!("Luminosité {d}", d = q) } else { tr!("Luminosité {n} %", n = nombre) };
-        v.push(cmd(titre, "Pénombre", &["--niveau", if q.starts_with(['+', '-']) { &q } else { nombre }]));
+        v.push(cmd(titre, "Control", &["--niveau", if q.starts_with(['+', '-']) { &q } else { nombre }]));
         return v;
     }
     // (nom français, nom affiché, détail, arguments) : « n nuit » et « n night » marchent tous les deux.
@@ -857,7 +857,7 @@ mod tests {
     fn penombre() {
         let mut m = monde();
         let (r, _) = requete("n nuit", &cx(&m, None));
-        assert!(r.iter().all(|x| x.section.as_deref() != Some("Pénombre")));
+        assert!(r.iter().all(|x| x.section.as_deref() != Some("Control")));
         m.apps.penombre = Some(PathBuf::from("C:\\Dev\\penombre\\dist\\Penombre.exe"));
         m.apps.penombre_cli = true;
         let sortie = |a: &[&str]| Action::Sortie { exe: "C:\\Dev\\penombre\\dist\\Penombre.exe".into(), args: a.iter().map(|x| x.to_string()).collect() };

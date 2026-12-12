@@ -1,5 +1,5 @@
 @nom = English
-# Lanceur. La clé est le texte français ; l'anglais est écrit à la main (US, sentence case).
+# Launcher. La clé est le texte français ; l'anglais est écrit à la main (US, sentence case).
 
 # Commandes
 Verrouiller = Lock
@@ -17,17 +17,17 @@ Son · tape « vol 30 » = Sound · type "vol 30"
 Sortie audio = Audio output
 Son · changer de périphérique = Sound · switch to another device
 sortie = output
-Paramètres du Lanceur = Lanceur settings
+Paramètres de Launcher = Launcher settings
 Ouvre settings.json (snippets, réglages) = Opens settings.json (snippets and options)
-Recharger l'index du Lanceur = Rebuild Lanceur index
+Recharger l'index de Launcher = Rebuild Launcher index
 Relit apps, jeux et fichiers = Rescans apps, games, and files
-Quitter le Lanceur = Quit Lanceur
+Quitter Launcher = Quit Launcher
 Ferme l'app (Alt+Espace ne marchera plus) = Closes the app (Alt+Space will stop working)
-Lanceur · changer de langue = Lanceur · change the language
+Launcher · changer de langue = Launcher · change the language
 Mode jeu = Game mode
-Vigie · endort les apps lourdes, plan performances = Vigie · suspends heavy apps, high-performance power plan
+Lookout · endort les apps lourdes, plan performances = Lookout · suspends heavy apps, high-performance power plan
 Fin du mode jeu = Leave game mode
-Vigie · réveille les apps, rétablit le plan = Vigie · wakes your apps, restores the power plan
+Lookout · réveille les apps, rétablit le plan = Lookout · wakes your apps, restores the power plan
 Mémoire utilisée = Memory in use
 Résumé de la semaine = Your week at a glance
 
@@ -64,26 +64,26 @@ Recherche web = Web search
 Tube : tape ta recherche = Tube: type your search
 Tube : {q} = Tube: {q}
 Recherche dans Tube = Search in Tube
-Mémoire : tape ce que tu cherches = Mémoire: what are you looking for?
+Clip : tape ce que tu cherches = Clip: what are you looking for?
 Presse-papiers et captures = Clipboard history and screenshots
-Mémoire : recherche… = Mémoire: searching…
-Mémoire ne répond pas = Mémoire isn't responding
-Mémoire : rien pour « {q} » = Mémoire: nothing for "{q}"
+Clip : recherche… = Clip: searching…
+Clip ne répond pas = Clip isn't responding
+Clip : rien pour « {q} » = Clip: nothing for "{q}"
 Capture = Screenshot
 Copie = Copied text
 {genre} · {age} · Entrée recopie = {genre} · {age} · Enter to copy again
-Mémoire n'a pas copié cet élément (protégé ou disparu) = Mémoire couldn't copy this item (it's protected or gone)
+Clip n'a pas copié cet élément (protégé ou disparu) = Clip couldn't copy this item (it's protected or gone)
 
 # Calcul, volume, snippets
 Volume à {n} % = Set volume to {n}%
 Son = Sound
-Bilan : calcul… = Bilan: crunching the numbers…
+Recap : calcul… = Recap: crunching the numbers…
 Aucun snippet = No snippets yet
 Ajoute-les dans « snippets » des paramètres = Add them under "snippets" in settings
 Entrée copie le résultat = Enter to copy the result
 (taux du {date}) = (rate as of {date})
 exemple = example
-Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ». = Text copied by ;example. Edit the list in "Lanceur settings".
+Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ». = Text copied by ;example. Edit the list in "Launcher settings".
 
 # Unités
 o = B
@@ -104,16 +104,16 @@ Ouvrir http://localhost:{p} = Open http://localhost:{p}
 Navigateur = Browser
 Processus protégé : impossible à tuer d'ici = Protected process: can't be ended from here
 Tuer {nom} (pid {pid}) = End {nom} (PID {pid})
-Vigie : lecture des serveurs… = Vigie: looking for servers…
+Lookout : lecture des serveurs… = Lookout: looking for servers…
 Aucun serveur de dev trouvé = No dev servers found
-d'après Vigie = according to Vigie
-Vigie absente : tape « k :port » = Vigie isn't installed: type "k :port"
+d'après Lookout = according to Lookout
+Lookout absent : tape « k :port » = Lookout isn't installed: type "k :port"
 Couper {nom} = Stop {nom}
 RAM : {u} / {t} Go ({p} %) = RAM: {u} / {t} GB ({p}%)
 {v} Go libres · Entrée copie = {v} GB free · Enter to copy
 {n} serveur de dev ouvert|{n} serveurs de dev ouverts = {n} dev server running|{n} dev servers running
 Entrée : les voir (k) = Enter to see them (k)
-Ouvrir Vigie = Open Vigie
+Ouvrir Lookout = Open Lookout
 Gestionnaire de tâches = Task manager
 
 # Tâches
@@ -126,7 +126,7 @@ Entrée coche = Enter to complete
 Tâche ajoutée = Task added
 Tâche cochée = Task completed
 
-# Pénombre
+# Control (niveaux d'écran)
 Jour = Day
 Soir = Evening
 Nuit = Night
@@ -148,11 +148,11 @@ Luminosité {n} % = Brightness {n}%
 Réglage perso = Custom
 luminosité {n} % = brightness {n}%
 prochaine bascule {h} = next change {h}
-Pénombre : {n} = Pénombre: {n}
+Control : {n} = Control: {n}
 
-# Bilan
-Bilan · Entrée copie = Bilan · Enter to copy
-Ouvrir Bilan = Open Bilan
+# Recap
+Recap · Entrée copie = Recap · Enter to copy
+Ouvrir Recap = Open Recap
 La semaine en détail = Your week in detail
 
 # Projets
@@ -182,11 +182,11 @@ Sortie audio changée = Audio output changed
 Quel jeu ? = Which game?
 Quel projet ? (ajoute « t » terminal, « gh » GitHub) = Which project? (add "t" for terminal, "gh" for GitHub)
 Rechercher dans Tube = Search Tube
-Rechercher dans Mémoire = Search Mémoire
+Rechercher dans Clip = Search Clip
 Quel serveur ? nom ou :port = Which server? Name or :port
 Quelle session Claude ? = Which Claude session?
 Nouvelle tâche (demain 18h #liste !) ou recherche = New task (#list, ! for important) or search
-Pénombre : nuit, soir, jour, grotte, 20 (%), +5, urgence = Pénombre: night, evening, day, cave, 20 (%), +5, panic
+Control : nuit, soir, jour, grotte, 20 (%), +5, urgence = Control: night, evening, day, cave, 20 (%), +5, panic
 Rechercher sur le web = Search the web
 Texte sélectionné : choisis une action, ou tape… = Text selected: pick an action, or type…
 Rechercher une app, un jeu, un fichier, calculer… = Search apps, games, and files, or calculate…
@@ -196,7 +196,7 @@ ouvrir l'app = open app
 Maj = Shift
 ↵ ouvrir   Maj+↵ dossier   Tab compléter   ⌫ retirer le préfixe   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ⌫ remove prefix   Esc close
 ↵ ouvrir   Maj+↵ dossier   Tab compléter   ↑↓ choisir   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ↑↓ select   Esc close
-Mettre à jour le Lanceur ({v}) = Update Lanceur ({v})
+Mettre à jour Launcher ({v}) = Update Launcher ({v})
 Entrée : installe et relance = Enter to install and restart
 Mise à jour en cours… = Updating…
 Entrée encore pour confirmer : {t} = Press Enter again to confirm: {t}
@@ -208,10 +208,10 @@ Fait = Done
 Processus {pid} arrêté = Process {pid} ended
 
 # Zone de notification et démarrage
-Lanceur ({r}) = Lanceur ({r})
+Launcher ({r}) = Launcher ({r})
 Accueil ({r}) = Home ({r})
 Ouvrir = Open
-Lanceur = Lanceur
+Launcher = Launcher
 Démarrer avec Windows = Start with Windows
 Quitter = Quit
 fenêtre de fond impossible = couldn't create the background window
@@ -241,7 +241,7 @@ Verrouillage mémoire impossible. = Couldn't lock memory for the clipboard.
 
 # Habillage (0.4.0) : barre de verre, accueil plein écran
 Accueil = Home
-Accueil du Lanceur = Lanceur home
+Accueil de Launcher = Launcher home
 Accueil plein écran (Alt+Espace encore) = Full-screen home (Alt+Space again)
 Plein écran : reprendre, fréquents, projets · Alt+Espace deux fois = Full screen: resume, frequent, projects · Alt+Space twice
 Clique encore pour confirmer : {t} = Click again to confirm: {t}
@@ -250,7 +250,7 @@ Jeu = Game
 Reprendre = Resume
 Rien encore : ce que tu lances apparaîtra ici. = Nothing yet: what you launch will show up here.
 La barre montre le fond comme à travers une vitre ; l'accueil peut avoir son propre fond (« Fond propre à cette vue »). = The bar shows the background as if through glass; the home screen can have its own background ("Background for this view only").
-Lanceur · apparence = Lanceur · appearance
+Launcher · apparence = Launcher · appearance
 Nouveau fond = New background
 ouvrir = open
 choisir = select

@@ -73,6 +73,23 @@ fn menu_demarrer(d: &Path, depth: u32, v: &mut Vec<Item>) {
     }
 }
 
+/// Ancien nom d'une appli renommée dont le nouvel exe est dans le même dossier (ex. la copie
+/// `Vigie.exe` à côté de `Lookout.exe`) : une seule tuile.
+fn doublon_renomme(dist: &Path, nom: &str) -> bool {
+    const RENOMMES: [(&str, &str); 8] = [
+        ("centre", "Control"),
+        ("explorateur", "Files"),
+        ("lanceur", "Launcher"),
+        ("memoire", "Clip"),
+        ("bilan", "Recap"),
+        ("taches", "Tasks"),
+        ("vigie", "Lookout"),
+        ("lecteur-universel", "Viewer"),
+    ];
+    let n = nom.to_lowercase();
+    RENOMMES.iter().any(|(ancien, nouveau)| n == *ancien && dist.join(format!("{nouveau}.exe")).is_file())
+}
+
 /// Apps Rust de l'utilisateur : `C:\Dev\*\dist\*.exe` (sans les anciennes versions), plus Ultimate.
 fn maison(v: &mut Vec<Item>) {
     let Ok(rd) = std::fs::read_dir(racine_dev()) else { return };
@@ -83,7 +100,7 @@ fn maison(v: &mut Vec<Item>) {
             let p = f.path();
             let nom = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
             let ext_ok = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"));
-            if !ext_ok || nom.contains("ancien") || nom.contains('.') {
+            if !ext_ok || nom.contains("ancien") || nom.contains('.') || doublon_renomme(&dist, &nom) {
                 continue;
             }
             let cible = p.to_string_lossy().into_owned();
@@ -300,8 +317,11 @@ impl Fichiers {
     }
 }
 
+/// Index de Files (anciennement Explorateur) : `%LOCALAPPDATA%\\Files\\index.bin`, sinon l'ancien dossier.
 pub fn index_explorateur() -> Option<PathBuf> {
-    env("LOCALAPPDATA").map(|d| d.join("Explorateur\\index.bin"))
+    let d = env("LOCALAPPDATA")?;
+    let nouveau = d.join("Files\\index.bin");
+    Some(if nouveau.is_file() { nouveau } else { d.join("Explorateur\\index.bin") })
 }
 
 /// Charge l'index de l'Explorateur (format `EXPLIDX2`/`EXPLIDX1` : parent u32, dossier u8, [mtime u32], longueur u16, nom).
@@ -382,6 +402,20 @@ fn marcher(d: &Path, id: u32, depth: u32, out: &mut Fichiers) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn doublon_ancien_nom() {
+        let d = std::env::temp_dir().join(format!("launcher-test-doublon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Vigie.exe"), b"").unwrap();
+        assert!(!super::doublon_renomme(&d, "Vigie"));
+        std::fs::write(d.join("Lookout.exe"), b"").unwrap();
+        assert!(super::doublon_renomme(&d, "Vigie"));
+        assert!(!super::doublon_renomme(&d, "Lookout"));
+        assert!(!super::doublon_renomme(&d, "Penombre"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Liste les apps et jeux trouvés (pour préparer des réglages de test) : `--ignored --nocapture`.
     #[test]
     #[ignore]

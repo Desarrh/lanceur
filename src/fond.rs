@@ -1,4 +1,4 @@
-//! Vie en arrière-plan : raccourci global Alt+Espace, icône de la zone de notification,
+//! Vie en arrière-plan : raccourcis globaux (barre, accueil), icône de la zone de notification,
 //! démarrage avec Windows (clé Run de l'utilisateur). Un thread à part avec sa boucle de messages :
 //! aucun sondage, CPU nul au repos.
 use socle::tr;
@@ -46,6 +46,7 @@ const ID_ACCUEIL: i32 = 2;
 const CMD_OUVRIR: usize = 1;
 const CMD_DEMARRAGE: usize = 2;
 const CMD_QUITTER: usize = 3;
+const CMD_ACCUEIL: usize = 4;
 
 /// Raccourci global réglable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,33 @@ impl Cible {
 
 /// Raccourcis tenus par le thread du fond (repris après une suspension).
 static TENUS: std::sync::Mutex<[usize; 2]> = std::sync::Mutex::new([0; 2]);
+/// Textes des raccourcis choisis (barre, accueil), affichés par l'icône de notification.
+static TEXTES: std::sync::Mutex<[String; 2]> = std::sync::Mutex::new([String::new(), String::new()]);
+
+fn retenir(cible: Cible, s: &str) {
+    if let Ok(mut t) = TEXTES.lock() {
+        t[(cible == Cible::Accueil) as usize] = s.trim().to_string();
+    }
+}
+
+fn textes() -> [String; 2] {
+    TEXTES.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// Infobulle de l'icône : « Lanceur (Alt+Espace) » et, sur une 2e ligne, le raccourci de l'accueil.
+pub fn infobulle(barre: &str, accueil: &str) -> String {
+    let mut s = if barre.is_empty() { tr!("Lanceur").to_string() } else { tr!("Lanceur ({r})", r = socle::i18n::keys(barre)) };
+    if !accueil.is_empty() {
+        s += "\n";
+        s += &tr!("Accueil ({r})", r = socle::i18n::keys(accueil));
+    }
+    s
+}
+
+/// Libellé d'une entrée du menu, suivi de son raccourci s'il y en a un.
+fn libelle(nom: &str, r: &str) -> String {
+    if r.is_empty() { nom.to_string() } else { format!("{nom} ({})", socle::i18n::keys(r)) }
+}
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -109,6 +137,7 @@ pub fn analyser(s: &str) -> Option<(u32, u32)> {
 
 /// Demande au thread du fond de prendre ce raccourci (réponse : `Fond::Raccourci`).
 pub fn changer_raccourci(cible: Cible, s: &str) {
+    retenir(cible, s);
     let h = FOND.load(std::sync::atomic::Ordering::Relaxed);
     if h != 0 {
         unsafe { PostMessageW(h as HWND, WM_RACCOURCI, valeur(s), cible.id() as isize) };
@@ -158,6 +187,8 @@ unsafe fn run(tx: std::sync::mpsc::Sender<Result<(), String>>, barre: &str, accu
             return;
         }
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w("TaskbarCreated").as_ptr()));
+        retenir(Cible::Barre, barre);
+        retenir(Cible::Accueil, accueil);
         tray(hwnd, NIM_ADD);
         FOND.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         let b = prendre(hwnd, ID_HOTKEY, valeur(barre)).map_err(|e| format!("{barre} : {e}"));
@@ -184,7 +215,9 @@ unsafe fn tray(hwnd: HWND, op: u32) {
         if nid.hIcon.is_null() {
             nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
-        for (d, s) in nid.szTip.iter_mut().zip(tr!("Lanceur (Alt+Espace)").encode_utf16()) {
+        let [b, a] = textes();
+        let n = nid.szTip.len() - 1; // garde le zéro final
+        for (d, s) in nid.szTip[..n].iter_mut().zip(infobulle(&b, &a).encode_utf16()) {
             *d = s;
         }
         Shell_NotifyIconW(op, &nid);
@@ -221,6 +254,19 @@ pub fn zone_barre() -> Option<(i32, i32, u32, u32)> {
 fn capturer() -> Option<crate::capture::Capture> {
     let r = moniteur()?;
     crate::capture::Capture::ecran(r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32)
+}
+
+/// Accueil ouvert directement (raccourci de l'accueil, menu de l'icône).
+fn accueil_direct() {
+    // l'écran est lu tout de suite (la fenêtre n'apparaît qu'après, en fondu depuis 0)
+    if unsafe { GetForegroundWindow() } as isize != BARRE.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            if let Some(c) = capturer() {
+                send(Fond::Ecran(c));
+            }
+        });
+    }
+    afficher(true);
 }
 
 /// Lit la sélection de l'app au premier plan (UI Automation) en laissant au plus 35 ms
@@ -263,20 +309,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_HOTKEY if wp as i32 == ID_ACCUEIL => {
-                // l'écran est lu tout de suite (la fenêtre n'apparaît qu'après, en fondu depuis 0)
-                if GetForegroundWindow() as isize != BARRE.load(std::sync::atomic::Ordering::Relaxed) {
-                    std::thread::spawn(|| {
-                        if let Some(c) = capturer() {
-                            send(Fond::Ecran(c));
-                        }
-                    });
-                }
-                afficher(true);
+                accueil_direct();
                 0
             }
             WM_RACCOURCI => {
                 let cible = if lp as i32 == ID_ACCUEIL { Cible::Accueil } else { Cible::Barre };
                 send(Fond::Raccourci(cible, prendre(hwnd, cible.id(), wp)));
+                tray(hwnd, NIM_MODIFY); // infobulle à jour
                 0
             }
             WM_SUSPENDRE => {
@@ -310,7 +349,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, CMD_OUVRIR, w(tr!("Ouvrir (Alt+Espace)")).as_ptr());
+        let [b, a] = textes();
+        AppendMenuW(m, MF_STRING, CMD_OUVRIR, w(&libelle(tr!("Ouvrir"), &b)).as_ptr());
+        AppendMenuW(m, MF_STRING, CMD_ACCUEIL, w(&libelle(tr!("Accueil"), &a)).as_ptr());
         let chk = if autostart_on() { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(m, MF_STRING | chk, CMD_DEMARRAGE, w(tr!("Démarrer avec Windows")).as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
@@ -322,6 +363,7 @@ unsafe fn menu(hwnd: HWND) {
         DestroyMenu(m);
         match cmd {
             CMD_OUVRIR => send(Fond::Afficher { sel: None, accueil: false, capture: None }),
+            CMD_ACCUEIL => accueil_direct(),
             CMD_DEMARRAGE => {
                 let on = !autostart_on();
                 let _ = autostart_set(on);
@@ -382,5 +424,27 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
         };
         RegCloseKey(key);
         if r == 0 { Ok(()) } else { Err(tr!("registre : erreur {code}", code = r)) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infobulle_suit_les_raccourcis() {
+        assert_eq!(infobulle("Alt+Espace", "Alt+Maj+Espace"), "Lanceur (Alt+Espace)\nAccueil (Alt+Maj+Espace)");
+        assert_eq!(infobulle("Ctrl+Alt+K", "Win+Maj+Espace"), "Lanceur (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
+        assert_eq!(infobulle("", ""), "Lanceur");
+        assert_eq!(libelle("Ouvrir", "Ctrl+Alt+K"), "Ouvrir (Ctrl+Alt+K)");
+        assert_eq!(libelle("Accueil", ""), "Accueil");
+        // changement dans l'éditeur → texte retenu pour l'icône (fenêtre du fond absente en test)
+        changer_raccourci(Cible::Barre, "Ctrl+Alt+K");
+        changer_raccourci(Cible::Accueil, " Win+Maj+Espace ");
+        let [b, a] = textes();
+        assert_eq!(infobulle(&b, &a), "Lanceur (Ctrl+Alt+K)\nAccueil (Win+Maj+Espace)");
+        assert!(infobulle(&b, &a).encode_utf16().count() < 128, "tient dans szTip");
+        // l'ancien réglage Win+… reste un raccourci global valable
+        assert_eq!(analyser("Win+Maj+Espace"), Some((MOD_WIN | MOD_SHIFT, VK_SPACE as u32)));
     }
 }

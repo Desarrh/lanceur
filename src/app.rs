@@ -1980,13 +1980,13 @@ impl App {
         use socle::ui::raccourcis::{Entree, Raccourci, editeur};
         ui.label(egui::RichText::new(tr!("Raccourcis")).size(socle::theme::taille::TITRE).strong());
         ui.add_space(4.0);
-        let entree = |id: &str, nom: &str, defaut: &str, v: &str| Entree { raccourci: Raccourci::lire(v), ..Entree::new(id, nom, Raccourci::lire(defaut)) };
+        let entree = |id: &str, nom: &str, defaut: &str, v: &str| Entree::depuis_texte(id, nom, Raccourci::lire(defaut), v);
         let mut liste = vec![
             entree("barre", tr!("Barre"), RACCOURCI_BARRE, &self.s.raccourci_barre),
             entree("accueil", tr!("Accueil"), RACCOURCI_ACCUEIL, &self.s.raccourci_accueil),
         ];
         if let Some(i) = editeur(ui, &self.pal, id_raccourcis(), "Lanceur", &mut liste) {
-            let v = liste[i].raccourci.map(|r| r.texte()).unwrap_or_default();
+            let v = liste[i].texte().unwrap_or_default();
             let cible = if i == 0 { crate::fond::Cible::Barre } else { crate::fond::Cible::Accueil };
             match cible {
                 crate::fond::Cible::Barre => self.s.raccourci_barre = v.clone(),
@@ -2189,6 +2189,17 @@ mod tests {
         for k in variables.filter(|k| !pareils.contains(k)) {
             assert!(EN.lines().any(|l| l.starts_with(&format!("{k} = "))), "sans anglais : {k}");
         }
+    }
+
+    #[test]
+    fn ancien_raccourci_win_garde() {
+        use socle::ui::raccourcis::{Entree, Raccourci};
+        let e = Entree::depuis_texte("accueil", "Accueil", Raccourci::lire(RACCOURCI_ACCUEIL), "Win+Maj+Espace");
+        assert_eq!(e.texte_libre.as_deref(), Some("Win+Maj+Espace"), "affiché tel quel");
+        assert_eq!(e.texte().as_deref(), Some("Win+Maj+Espace"), "réenregistré tel quel");
+        assert!(crate::fond::analyser(&e.texte().unwrap_or_default()).is_some(), "toujours pris par Windows");
+        let b = Entree::depuis_texte("barre", "Barre", Raccourci::lire(RACCOURCI_BARRE), RACCOURCI_BARRE);
+        assert_eq!(b.texte().as_deref(), Some(RACCOURCI_BARRE));
     }
 
     #[test]

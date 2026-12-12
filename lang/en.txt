@@ -208,8 +208,10 @@ Fait = Done
 Processus {pid} arrêté = Process {pid} ended
 
 # Zone de notification et démarrage
-Lanceur (Alt+Espace) = Lanceur (Alt+Space)
-Ouvrir (Alt+Espace) = Open (Alt+Space)
+Lanceur ({r}) = Lanceur ({r})
+Accueil ({r}) = Home ({r})
+Ouvrir = Open
+Lanceur = Lanceur
 Démarrer avec Windows = Start with Windows
 Quitter = Quit
 fenêtre de fond impossible = couldn't create the background window

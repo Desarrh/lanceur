@@ -260,20 +260,24 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(60 - sec.min(59) as u64));
 
         let sr = Rect::from_min_size(pos2(lx, s.top() + 156.0), vec2(620.0, 56.0));
-        self.plaque(ui, sr, 28.0, &p);
-        let k = format!("Alt {}", tr!("Espace"));
-        let kw = largeur_touche(ui.painter(), &k);
-        touche(ui.painter(), pos2(sr.right() - 34.0 - kw, sr.center().y - 9.0), &k, &p);
+        self.plaque(ui, sr, self.coin(28.0), &p);
+        let k = socle::i18n::keys(&self.s.raccourci_barre).replace('+', " ");
+        let kw = if k.is_empty() { 0.0 } else { largeur_touche(ui.painter(), &k) };
+        if !k.is_empty() {
+            touche(ui.painter(), pos2(sr.right() - 34.0 - kw, sr.center().y - 9.0), &k, &p);
+        }
         self.dessiner_champ(ui, Rect::from_min_max(sr.min, pos2(sr.right() - 34.0 - kw, sr.bottom())), 16.0);
         if let Some((m, err)) = &self.msg {
             socle::ui::paint_text_left(ui, Rect::from_min_size(pos2(lx, sr.bottom() + 6.0), vec2(620.0, 22.0)), lx + 24.0, m, FontId::proportional(13.0), if *err { p.del } else { p.accent }, 600.0);
         }
 
         if let Some(b) = self.bilan.as_ref().map(|b| b.0.clone()).filter(|b| !b.texte().is_empty()) {
-            let carte = Rect::from_min_size(pos2(rx - 430.0, s.top() + 40.0), vec2(430.0, 92.0));
-            self.plaque(ui, carte, 18.0, &p);
+            // grandit avec la taille du texte (au-delà de 100 %)
+            let tt = self.hab.apparence.taille_texte.max(1.0);
+            let carte = Rect::from_min_size(pos2(rx - 430.0 * tt, s.top() + 40.0), vec2(430.0 * tt, 92.0 * tt));
+            self.plaque(ui, carte, self.coin(18.0), &p);
             let rep = ui.interact(carte, ui.scope_id().with("bilan"), Sense::click()).on_hover_text("Bilan");
-            anim::fond(ui, carte.shrink(1.0), &rep, false, p.hover_bg, p.sel_bg, cr(18.0));
+            anim::fond(ui, carte.shrink(1.0), &rep, false, p.hover_bg, p.sel_bg, cr(self.coin(18.0)));
             match b.chiffres {
                 // maquette B : écran et jeu du jour (jauge sur 8 h au moins), commits de la semaine ;
                 // une case absente si Bilan ne la donne pas
@@ -282,12 +286,12 @@ impl App {
                     let cases = [(c[0], tr!("écran"), true), (c[1], tr!("jeu"), true), (c[2], tr!("commits · semaine"), false)];
                     for (i, (m, l, jauge)) in cases.into_iter().filter(|x| x.0.is_some()).enumerate() {
                         let m = m.unwrap_or(0);
-                        let x = carte.left() + 22.0 + i as f32 * 138.0;
+                        let x = carte.left() + 22.0 + i as f32 * 138.0 * tt;
                         let v = if jauge { duree(m) } else { m.to_string() };
-                        ui.painter().text(pos2(x, carte.top() + 32.0), Align2::LEFT_CENTER, v, fort(24.0), p.text);
-                        ui.painter().text(pos2(x, carte.top() + 58.0), Align2::LEFT_CENTER, l, FontId::proportional(12.0), p.muted);
+                        ui.painter().text(pos2(x, carte.top() + 32.0 * tt), Align2::LEFT_CENTER, v, fort(24.0), p.text);
+                        ui.painter().text(pos2(x, carte.top() + 58.0 * tt), Align2::LEFT_CENTER, l, FontId::proportional(12.0), p.muted);
                         if jauge {
-                            let barre = Rect::from_min_size(pos2(x, carte.top() + 72.0), vec2(112.0, 5.0));
+                            let barre = Rect::from_min_size(pos2(x, carte.top() + 72.0 * tt), vec2(112.0, 5.0));
                             ui.painter().rect_filled(barre, cr(3.0), p.soft);
                             let part = (m as f32 / echelle).clamp(0.0, 1.0);
                             if part > 0.0 {
@@ -321,9 +325,9 @@ impl App {
         let mut fin_actions = rx;
         // réglages : bouton rond (icône + infobulle)
         let r_app = Rect::from_min_size(pos2(ax - 40.0, by + 18.0), vec2(40.0, 40.0));
-        self.plaque(ui, r_app, 20.0, &p);
+        self.plaque(ui, r_app, self.coin(20.0), &p);
         let rep_app = ui.interact(r_app, ui.scope_id().with("apparence"), Sense::click()).on_hover_text(tr!("Réglages"));
-        anim::fond(ui, r_app.shrink(1.0), &rep_app, self.apparence, p.hover_bg, p.sel_bg, cr(20.0));
+        anim::fond(ui, r_app.shrink(1.0), &rep_app, self.apparence, p.hover_bg, p.sel_bg, cr(self.coin(20.0)));
         socle::icons::paint(ui.painter(), Rect::from_center_size(r_app.center(), vec2(16.0, 16.0)), Icon::Settings, p.accent);
         if rep_app.clicked() {
             self.apparence = !self.apparence;
@@ -366,22 +370,37 @@ impl App {
         let haut = s.top() + 252.0;
         let bas = by - 24.0;
         if self.apparence {
-            let panneau = Rect::from_min_max(pos2(lx, haut - 12.0), pos2((lx + 680.0).min(rx), bas));
-            self.plaque(ui, panneau, 18.0, &p);
+            // deux colonnes : fond à gauche ; texte, densité, coins, nuit, thèmes et raccourcis à droite
+            let panneau = Rect::from_min_max(pos2(lx, haut - 12.0), pos2((lx + 1100.0).min(rx), bas));
+            self.plaque(ui, panneau, self.coin(18.0), &p);
             let inner = panneau.shrink2(vec2(24.0, 18.0));
-            ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width(inner.width() - 12.0);
-                    self.hab.reglages(ui);
+            let mil = inner.center().x;
+            let gauche = Rect::from_min_max(inner.min, pos2(mil - 16.0, inner.bottom()));
+            let droite = Rect::from_min_max(pos2(mil + 16.0, inner.top()), inner.max);
+            ui.painter().vline(mil, inner.y_range(), egui::Stroke::new(1.0, p.border));
+            ui.scope_builder(UiBuilder::new().max_rect(gauche), |ui| {
+                egui::ScrollArea::vertical().id_salt("app-g").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(gauche.width() - 12.0);
+                    self.hab.reglages_fond(ui);
+                });
+            });
+            ui.scope_builder(UiBuilder::new().max_rect(droite), |ui| {
+                egui::ScrollArea::vertical().id_salt("app-d").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(droite.width() - 12.0);
+                    self.hab.reglages_perso(ui);
                     ui.add_space(14.0);
                     self.reglage_raccourci(ui);
+                    // captures : bas de la colonne (thèmes, raccourcis)
+                    if socle::testmode::enabled() && std::env::var_os("LANCEUR_DEFILER").is_some() {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
                 });
             });
         } else if !self.vide() {
             let total: f32 = self.lignes().iter().map(|x| x.1).sum();
             let panneau = Rect::from_min_size(pos2(lx, sr.bottom() + 30.0), vec2(760.0f32.min(rx - lx), (total + 24.0).min(bas - sr.bottom() - 30.0)));
             if total > 0.0 {
-                self.plaque(ui, panneau, 18.0, &p);
+                self.plaque(ui, panneau, self.coin(18.0), &p);
                 let zone = panneau.shrink2(vec2(6.0, 12.0));
                 // les icônes aussi restent dans le panneau
                 let clic = ui.scope(|ui| {
@@ -400,14 +419,14 @@ impl App {
                 section(ui, pos2(gx, haut), tr!("Fréquents"));
                 let lignes = v.frequents.len().min(8).div_ceil(4);
                 let panneau = Rect::from_min_size(pos2(gx, haut + 18.0), vec2(440.0, 24.0 + 122.0 * lignes as f32));
-                self.plaque(ui, panneau, 20.0, &p);
+                self.plaque(ui, panneau, self.coin(20.0), &p);
                 let cw = (panneau.width() - 20.0) / 4.0;
                 for (i, (r, n)) in v.frequents.iter().take(8).enumerate() {
                     let cell = Rect::from_min_size(pos2(panneau.left() + 10.0 + (i % 4) as f32 * cw, panneau.top() + 12.0 + (i / 4) as f32 * 122.0), vec2(cw, 116.0));
                     let rep = ui.interact(cell, ui.scope_id().with(("freq", i)), Sense::click());
                     let rep = if *n > 0 { rep.on_hover_text(tr!("{n} fois", n = n)) } else { rep };
                     self.menu_epingle(&rep, r, &mut epingler);
-                    anim::fond(ui, cell.shrink(4.0), &rep, false, p.hover_bg, p.sel_bg, cr(16.0));
+                    anim::fond(ui, cell.shrink(4.0), &rep, false, p.hover_bg, p.sel_bg, cr(self.coin(16.0)));
                     let lift = anim::soulever(ui, &rep, 3.0);
                     self.icone_de(ui, r, Rect::from_center_size(pos2(cell.center().x, cell.top() + 46.0 + lift), vec2(56.0, 56.0)), &p);
                     let g = socle::ui::trunc(ui, &r.titre, FontId::proportional(13.0), p.text, cw - 12.0);
@@ -433,15 +452,15 @@ impl App {
                 match texture {
                     Some(t) if r.ico == Ico::Jeu => {
                         // ombre sous la jaquette seulement : sous du verre, elle le salirait
-                        ombre(ui, c, 14.0, if rep.hovered() { 36 } else { 24 }, if rep.hovered() { 16 } else { 10 });
-                        egui::Image::new((t.id(), c.size())).corner_radius(cr(14.0)).paint_at(ui, c);
+                        ombre(ui, c, self.coin(14.0), if rep.hovered() { 36 } else { 24 }, if rep.hovered() { 16 } else { 10 });
+                        egui::Image::new((t.id(), c.size())).corner_radius(cr(self.coin(14.0))).paint_at(ui, c);
                         let bas = Rect::from_min_max(pos2(c.left(), c.bottom() - 90.0), c.max);
-                        degrade(ui, bas, Color32::BLACK.gamma_multiply(0.85), cr(14.0));
+                        degrade(ui, bas, Color32::BLACK.gamma_multiply(0.85), cr(self.coin(14.0)));
                         let g = ui.painter().layout(r.titre.clone(), fort(16.0), Color32::WHITE, c.width() - 24.0);
                         ui.painter().galley(pos2(c.left() + 12.0, c.bottom() - 12.0 - g.size().y), g, Color32::WHITE);
                     }
                     _ => {
-                        self.plaque(ui, c, 14.0, &p);
+                        self.plaque(ui, c, self.coin(14.0), &p);
                         self.icone_de(ui, r, Rect::from_center_size(pos2(c.center().x, c.top() + 92.0), vec2(72.0, 72.0)), &p);
                         let g = ui.painter().layout(r.titre.clone(), fort(16.0), p.text, c.width() - 24.0);
                         ui.painter().galley(pos2(c.left() + 12.0, c.bottom() - 12.0 - g.size().y), g, p.text);

@@ -21,8 +21,8 @@ pub enum Fond {
     Afficher { sel: Option<String>, accueil: bool, capture: Option<crate::capture::Capture> },
     /// Écran entier capturé au raccourci de l'accueil, avant que sa fenêtre ne le couvre.
     Ecran(crate::capture::Capture),
-    /// Résultat d'un changement du raccourci de l'accueil.
-    Raccourci(Result<(), String>),
+    /// Résultat d'un changement de raccourci.
+    Raccourci(Cible, Result<(), String>),
     /// La sélection est arrivée après l'ouverture de la barre.
     Selection(String),
     /// Case « Démarrer avec Windows » basculée dans le menu.
@@ -40,26 +40,52 @@ static FOND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_RACCOURCI: u32 = WM_APP + 2;
+const WM_SUSPENDRE: u32 = WM_APP + 3;
 const ID_HOTKEY: i32 = 1;
 const ID_ACCUEIL: i32 = 2;
 const CMD_OUVRIR: usize = 1;
 const CMD_DEMARRAGE: usize = 2;
 const CMD_QUITTER: usize = 3;
 
+/// Raccourci global réglable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cible {
+    Barre,
+    Accueil,
+}
+
+impl Cible {
+    fn id(self) -> i32 {
+        match self {
+            Cible::Barre => ID_HOTKEY,
+            Cible::Accueil => ID_ACCUEIL,
+        }
+    }
+}
+
+/// Raccourcis tenus par le thread du fond (repris après une suspension).
+static TENUS: std::sync::Mutex<[usize; 2]> = std::sync::Mutex::new([0; 2]);
+
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Lance le thread du fond. Renvoie une erreur lisible si Alt+Espace (ou le raccourci de
-/// l'accueil) est déjà pris.
-pub fn start(sink: impl Fn(Fond) + Send + Sync + 'static, accueil: String) -> std::sync::mpsc::Receiver<Result<(), String>> {
+/// Lance le thread du fond. Renvoie une erreur lisible si le raccourci de la barre (ou celui
+/// de l'accueil) est déjà pris.
+pub fn start(sink: impl Fn(Fond) + Send + Sync + 'static, barre: String, accueil: String) -> std::sync::mpsc::Receiver<Result<(), String>> {
     let _ = SINK.set(Box::new(sink));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("fond".into())
-        .spawn(move || unsafe { run(tx, &accueil) })
+        .spawn(move || unsafe { run(tx, &barre, &accueil) })
         .ok();
     rx
+}
+
+/// Texte d'un raccourci → valeur passée au thread : modificateurs << 16 | touche, 0 = aucun,
+/// `usize::MAX` = illisible.
+fn valeur(s: &str) -> usize {
+    if s.trim().is_empty() { 0 } else { analyser(s).map_or(usize::MAX, |(m, k)| (m as usize) << 16 | k as usize) }
 }
 
 /// « Alt+Maj+Espace » → (modificateurs, touche virtuelle). Noms français ou anglais ; vide = aucun.
@@ -81,27 +107,36 @@ pub fn analyser(s: &str) -> Option<(u32, u32)> {
     vk.filter(|_| mods != 0).map(|v| (mods, v))
 }
 
-/// Demande au thread du fond de prendre ce raccourci pour l'accueil (réponse : `Fond::Raccourci`).
-pub fn changer_raccourci(s: &str) {
+/// Demande au thread du fond de prendre ce raccourci (réponse : `Fond::Raccourci`).
+pub fn changer_raccourci(cible: Cible, s: &str) {
     let h = FOND.load(std::sync::atomic::Ordering::Relaxed);
-    if h == 0 {
-        return;
+    if h != 0 {
+        unsafe { PostMessageW(h as HWND, WM_RACCOURCI, valeur(s), cible.id() as isize) };
     }
-    let v = if s.trim().is_empty() { 0 } else { analyser(s).map_or(usize::MAX, |(m, k)| (m as usize) << 16 | k as usize) };
-    unsafe { PostMessageW(h as HWND, WM_RACCOURCI, v, 0) };
 }
 
-/// (Re)prend le raccourci de l'accueil : `v` = modificateurs << 16 | touche, 0 = aucun.
-unsafe fn prendre_accueil(hwnd: HWND, v: usize) -> Result<(), String> {
+/// Suspend (pendant la saisie d'un raccourci dans les réglages) ou reprend les raccourcis globaux.
+pub fn suspendre(oui: bool) {
+    let h = FOND.load(std::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        unsafe { PostMessageW(h as HWND, WM_SUSPENDRE, oui as usize, 0) };
+    }
+}
+
+/// (Re)prend un raccourci : `v` = modificateurs << 16 | touche, 0 = aucun.
+unsafe fn prendre(hwnd: HWND, id: i32, v: usize) -> Result<(), String> {
     unsafe {
-        UnregisterHotKey(hwnd, ID_ACCUEIL);
+        UnregisterHotKey(hwnd, id);
+        if let Ok(mut t) = TENUS.lock() {
+            t[(id == ID_ACCUEIL) as usize] = if v == usize::MAX { 0 } else { v };
+        }
         if v == 0 {
             return Ok(());
         }
         if v == usize::MAX {
             return Err(tr!("raccourci illisible").into());
         }
-        if RegisterHotKey(hwnd, ID_ACCUEIL, (v >> 16) as u32 | MOD_NOREPEAT, (v & 0xFFFF) as u32) != 0 { Ok(()) } else { Err(tr!("raccourci déjà pris par une autre app").into()) }
+        if RegisterHotKey(hwnd, id, (v >> 16) as u32 | MOD_NOREPEAT, (v & 0xFFFF) as u32) != 0 { Ok(()) } else { Err(tr!("raccourci déjà pris par une autre app").into()) }
     }
 }
 
@@ -111,7 +146,7 @@ fn send(f: Fond) {
     }
 }
 
-unsafe fn run(tx: std::sync::mpsc::Sender<Result<(), String>>, accueil: &str) {
+unsafe fn run(tx: std::sync::mpsc::Sender<Result<(), String>>, barre: &str, accueil: &str) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = w("LanceurFond");
@@ -125,10 +160,9 @@ unsafe fn run(tx: std::sync::mpsc::Sender<Result<(), String>>, accueil: &str) {
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w("TaskbarCreated").as_ptr()));
         tray(hwnd, NIM_ADD);
         FOND.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
-        let ok = RegisterHotKey(hwnd, ID_HOTKEY, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) != 0;
-        let v = if accueil.trim().is_empty() { 0 } else { analyser(accueil).map_or(usize::MAX, |(m, k)| (m as usize) << 16 | k as usize) };
-        let acc = prendre_accueil(hwnd, v).map_err(|e| format!("{accueil} : {e}"));
-        let _ = tx.send(if ok { acc } else { Err(tr!("Alt+Espace est déjà pris par une autre app").into()) });
+        let b = prendre(hwnd, ID_HOTKEY, valeur(barre)).map_err(|e| format!("{barre} : {e}"));
+        let acc = prendre(hwnd, ID_ACCUEIL, valeur(accueil)).map_err(|e| format!("{accueil} : {e}"));
+        let _ = tx.send(b.and(acc));
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -241,7 +275,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_RACCOURCI => {
-                send(Fond::Raccourci(prendre_accueil(hwnd, wp)));
+                let cible = if lp as i32 == ID_ACCUEIL { Cible::Accueil } else { Cible::Barre };
+                send(Fond::Raccourci(cible, prendre(hwnd, cible.id(), wp)));
+                0
+            }
+            WM_SUSPENDRE => {
+                let t = TENUS.lock().map(|t| *t).unwrap_or_default();
+                for (id, v) in [(ID_HOTKEY, t[0]), (ID_ACCUEIL, t[1])] {
+                    UnregisterHotKey(hwnd, id);
+                    if wp == 0 && v != 0 {
+                        RegisterHotKey(hwnd, id, (v >> 16) as u32 | MOD_NOREPEAT, (v & 0xFFFF) as u32);
+                    }
+                }
                 0
             }
             WM_TRAY => {

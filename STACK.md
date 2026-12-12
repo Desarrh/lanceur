@@ -46,6 +46,8 @@ Identité `socle::theme::identite::LANCEUR` : accent rose (`#FF6B9A` sombre, `#B
 - **Apparition** : fondu de 110 ms sans glissement (le bureau capturé autour ne doit pas bouger). Rien n'est attendu (0.5.1) : la zone de la barre est capturée par le thread du fond pendant l'attente de la sélection ; la 1re image a un voile de la couleur moyenne du verre à venir, le verre arrive ~10 ms après, pendant le fondu. Accueil ouvert par son raccourci : l'écran est capturé au raccourci (thread), la fenêtre s'ouvre tout de suite avec le dernier verre de l'accueil gardé en mémoire (même écran, mêmes réglages) ou un voile, puis le verre frais.
 - **Flou du verre** (0.5.2, socle 0.2.3) : celui réglé par l'utilisateur. Sous 0,2 (moins de 8 px), le verre de la barre est préparé depuis la capture pleine taille sans flou de base (~25 ms au lieu de ~10) : à 0, le bureau net tel quel ; verre net et sans teinte : pas de voile en attendant, le bureau copié suffit. Verre invisible : texte détouré (`hab.contour_texte` avant `tessellate`).
 - Textes : libellés courts, aide des préfixes réduite à un mot, plus de lignes d'aide.
+- **Personnalisation** (0.6.0, socle 0.3.0) : taille du texte, police, densité, coins, profil Nuit et thèmes de l'onglet Apparence (accueil → réglages, deux colonnes). Hauteurs des lignes et des sections × densité (`hab.densite()`), écart titre / détail × taille du texte ; coins : ceux de la maquette (barre 20, lignes 12, cartes de l'accueil) tant que l'utilisateur n'en choisit pas, puis à l'échelle de son choix. Verre de la barre calculé sur `hab.fond_affiche()` (profil Nuit compris). Carte de Bilan de l'accueil agrandie au-delà de 100 %.
+- **Raccourcis** (0.6.0) : éditeur commun du socle (`socle::ui::raccourcis::editeur`) pour la barre (Alt+Espace, nouveau réglage `raccourci_barre`) et l'accueil (Alt+Maj+Espace). Toujours enregistrés par `RegisterHotKey` dans le thread du fond ; suspendus pendant la saisie d'un raccourci (sinon Windows les intercepte). Un ancien raccourci que l'éditeur ne sait pas lire (Win+…) reste enregistré et s'affiche « — » jusqu'à ce qu'on le change.
 
 ## 5. Conventions
 - Réglages `%APPDATA%\Lanceur\settings.json` : `epingles` (résultats épinglés, dans l'ordre), `raccourci_accueil` (`Alt+Maj+Espace`, vide = aucun), `demarrage`, `appris` (usage par clé, dernier choix par requête), `snippets` (`;nom` → texte copié), `derniere` (pour `!`), `langue` (vide = Windows), `apparence` (socle : thème, fond, vues, accent, animations ; accent « De l'appli » et thème sombre par défaut). Glisser une image (ou un dossier) sur la barre ou l'accueil : nouveau fond. `snippets` et `langue` sont relus à chaque ouverture : on peut les éditer à la main.
@@ -103,6 +105,15 @@ Intégrations (règle 4, masquées si absentes) :
 | RAM privée | 92,4 Mo | 90,6 Mo | 175,6 Mo | 188,1 Mo |
 | Exe | 8,57 Mo | 8,57 Mo | | |
 - Écarts de démarrage et d'ouverture dans le bruit (± 60 ms d'un essai à l'autre). Accueil +12,5 Mo : textes et icônes rendus 1,8 fois plus grands (atlas de police plus gros), cartes de jaquettes.
+
+12/12, v0.5.4 → v0.6.0 (socle 0.3.0, rien de personnalisé), mode test invisible, barre, fond img19, 5 essais alternés, médiane. Machine très chargée ce jour-là (compilations d'autres sessions, CPU à 100 %) : démarrages de 1 à 12 s, dominés par la capture de l'écran (~850 ms au lieu de ~10) ; aucun écart attribuable à la version.
+| Mesure | v0.5.4 | v0.6.0 |
+|---|---|---|
+| 1re image depuis le lancement | 2644 ms | 1459 ms |
+| egui, 1re image | 20,9 ms | 16,6 ms |
+| CPU au repos (20 s) | 0 ms | 0 ms |
+| RAM privée | 117,7 Mo | 117,6 Mo |
+| Exe | 8,87 Mo | 9,04 Mo |
 
 ## 8. Limites connues
 - Non vérifiés à la main (§0 : aucune entrée simulée) : Alt+Espace réel, prise de focus, lecture de la sélection dans de vraies apps, volume/muet/sortie audio (IPolicyConfig jamais exécuté), verrouiller/veille/corbeille, menu de l'icône.

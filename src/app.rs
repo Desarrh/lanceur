@@ -52,6 +52,18 @@ fn raccourci_defaut() -> String {
     RACCOURCI_ACCUEIL.into()
 }
 
+/// Raccourci de la barre par défaut.
+pub const RACCOURCI_BARRE: &str = "Alt+Espace";
+
+fn barre_defaut() -> String {
+    RACCOURCI_BARRE.into()
+}
+
+/// Éditeur des raccourcis (état de capture d'egui).
+pub fn id_raccourcis() -> egui::Id {
+    egui::Id::unique("lanceur-raccourcis")
+}
+
 #[path = "accueil.rs"]
 mod accueil;
 
@@ -185,13 +197,16 @@ pub struct Settings {
     /// Raccourci global qui ouvre l'accueil directement (vide = aucun).
     #[serde(default = "raccourci_defaut")]
     pub raccourci_accueil: String,
+    /// Raccourci global de la barre (vide = aucun : icône de notification seulement).
+    #[serde(default = "barre_defaut")]
+    pub raccourci_barre: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres du Lanceur ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], raccourci_accueil: raccourci_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
 
@@ -373,8 +388,11 @@ pub struct App {
     barre_px: [i32; 5],
     /// Ombre de la barre (opacité par pixel), pour cette taille de fenêtre et cette barre.
     ombre: Option<((usize, usize, [i32; 5]), Vec<u8>)>,
-    /// Raccourci de l'accueil demandé au thread du fond (lu par la boucle principale).
-    pub raccourci_change: Option<String>,
+    /// Raccourci (barre ou accueil) demandé au thread du fond (lu par la boucle principale).
+    pub raccourci_change: Option<(crate::fond::Cible, String)>,
+    /// Un raccourci est en cours de saisie dans les réglages : les raccourcis globaux et les
+    /// touches de la barre sont suspendus.
+    pub en_capture: bool,
     /// Zoom d'egui pour la barre (1 ; échelle imposée en mode test).
     pub zoom_barre: f32,
     /// Une capture est en cours d'usage (fenêtre ouverte) ; zone de la fenêtre de la barre.
@@ -394,6 +412,10 @@ impl App {
         if socle::testmode::enabled() {
             // Captures : `LANCEUR_FOND` (image fournie avec Windows) tient lieu d'écran derrière la fenêtre.
             hab.set_dossier_cache("LanceurTest");
+            // thèmes partagés et niveau du Centre : jamais ceux de l'utilisateur (règle n° 0)
+            let t = std::env::temp_dir().join("LanceurTest");
+            hab.set_dossier_socle(t.join("Socle"));
+            hab.set_fichier_centre(std::env::var_os("LANCEUR_CENTRE").map_or_else(|| t.join("niveau-ecran.txt"), Into::into));
         }
         let pal = *hab.palette();
         let (tx, rx) = channel();
@@ -463,6 +485,7 @@ impl App {
             barre_px: [0; 5],
             ombre: None,
             raccourci_change: None,
+            en_capture: false,
             zoom_barre: 1.0,
             capture_active: false,
             zone: (0, 0, 0, 0),
@@ -597,6 +620,21 @@ impl App {
         v
     }
 
+    /// Rayon de la barre : celui de la maquette, sinon le choix de l'utilisateur (Apparence).
+    fn rayon(&self) -> f32 {
+        self.hab.apparence.arrondi.map_or(RAYON, f32::from)
+    }
+
+    /// Rayon d'une carte de la maquette, à l'échelle des coins choisis (Apparence).
+    fn coin(&self, r: f32) -> f32 {
+        self.hab.apparence.arrondi.map_or(r, |a| (r * f32::from(a) / RAYON).round())
+    }
+
+    /// Hauteur d'une ligne de la maquette à la densité choisie.
+    fn haut(&self, h: f32) -> f32 {
+        (h * self.hab.densite()).round()
+    }
+
     /// Lignes et leur pas (hauteur + 2 points d'écart) : sections, résultats (actions plus basses).
     fn lignes(&self) -> Vec<(Ligne, f32)> {
         let mut v = vec![];
@@ -604,16 +642,16 @@ impl App {
         for (i, r) in self.res.iter().enumerate() {
             let s = section(r);
             if s != sec {
-                v.push((Ligne::Section(s.to_string()), if v.is_empty() { SECTION_1 } else { SECTION }));
+                v.push((Ligne::Section(s.to_string()), self.haut(if v.is_empty() { SECTION_1 } else { SECTION })));
                 sec = s;
             }
-            let h = if r.ico == Ico::Calc && !self.vide() {
+            let h = self.haut(if r.ico == Ico::Calc && !self.vide() {
                 LIGNE_CALC
             } else if style_action(r) {
                 LIGNE_ACTION
             } else {
                 LIGNE
-            };
+            });
             v.push((Ligne::Res(i), h));
         }
         v
@@ -792,6 +830,7 @@ impl App {
 
     /// Événements des threads de fond.
     pub fn tick(&mut self) {
+        self.en_capture = self.accueil && self.apparence && self.ctx.data(|d| d.get_temp::<usize>(id_raccourcis())).is_some();
         self.hab.debut(&self.ctx);
         self.pal = *self.hab.palette();
         // Curseur fixe : un curseur qui clignote redessine toute la fenêtre deux fois par
@@ -1065,6 +1104,9 @@ impl App {
     }
 
     pub fn handle_keys(&mut self) {
+        if self.en_capture {
+            return;
+        }
         // Accueil sans recherche (ou réglages ouverts) : rien de caché n'est lancé au clavier.
         let n = if self.accueil && (self.apparence || self.vide()) { 0 } else { self.res.len() };
         let retour_vide = self.q.is_empty() && self.prefixe.is_some();
@@ -1349,7 +1391,8 @@ impl App {
 
     /// Réglages du verre voulu (barre ou accueil), s'il vient de la capture.
     fn cle_verre(&self, accueil: bool) -> Option<CleVerre> {
-        let f = self.hab.fond_actif();
+        // fond affiché : profil Nuit compris (voile, opacité du verre)
+        let f = self.hab.fond_affiche();
         if !matches!(f.source, Source::FondWindows) || !self.capture_active {
             return None;
         }
@@ -1605,6 +1648,7 @@ impl App {
                     edit_rect,
                     egui::TextEdit::singleline(&mut self.q)
                         .id_salt("q")
+                        .interactive(!self.en_capture)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(FontId::proportional(taille))
@@ -1675,7 +1719,13 @@ impl App {
         let decalage = (acc - zone.height()).max(0.0).min(debut_sel);
         let painter = ui.painter().with_clip_rect(zone);
         let mut yy = zone.top() - decalage;
+        // densité (écarts) et taille du texte (écart entre titre et sous-titre)
+        let (d, tt) = (self.hab.densite(), self.hab.apparence.taille_texte);
+        let rl = (self.rayon() * 0.6).round();
         let projet_choisi = self.res.get(self.i).and_then(|r| r.cle.clone()).filter(|c| c.starts_with("dev:") && !style_action(&self.res[self.i]));
+        // icônes peintes avec `ui.painter()` : la ligne coupée en bas ne déborde pas sur le pied
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(zone.intersect(clip));
         for (n, (l, h)) in lignes.iter().enumerate() {
             let (top, h) = (yy, *h);
             yy += h;
@@ -1689,7 +1739,7 @@ impl App {
                         Some((a, b)) => format!("{} · {b}", a.to_uppercase()),
                         None => s.to_uppercase(),
                     };
-                    let cy = if n == 0 { top + 18.0 } else { top + 8.0 };
+                    let cy = top + (if n == 0 { 18.0 } else { 8.0 }) * d;
                     painter.text(pos2(zone.left() + 22.0, cy), egui::Align2::LEFT_CENTER, t, gras(10.5), p.muted);
                 }
                 Ligne::Res(k) => {
@@ -1716,17 +1766,17 @@ impl App {
                     let actif = k == self.i;
                     let action = style_action(r);
                     if actif {
-                        painter.rect_filled(row, 12.0, p.sel_bg);
+                        painter.rect_filled(row, rl, p.sel_bg);
                         let bh = if action { 22.0 } else { 28.0 };
                         painter.rect_filled(Rect::from_min_size(pos2(row.left(), row.center().y - bh / 2.0), vec2(3.0, bh)), 2.0, p.accent);
                     } else {
-                        socle::theme::anim::fond(ui, row, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(12));
+                        socle::theme::anim::fond(ui, row, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(rl as u8));
                     }
                     self.peindre_icone(ui, r, pos2(row.left() + 32.0, row.center().y), actif);
                     let x = row.left() + 62.0;
                     let droite = if actif { 250.0 } else if action { 90.0 } else { 16.0 };
                     let max_w = row.right() - x - droite;
-                    let calc = r.ico == Ico::Calc && h == LIGNE_CALC;
+                    let calc = r.ico == Ico::Calc && h == self.haut(LIGNE_CALC);
                     let (police, dy_t, dy_s) = if calc {
                         (FontId::proportional(26.0), -10.0, 16.0)
                     } else if action {
@@ -1734,6 +1784,7 @@ impl App {
                     } else {
                         (gras(14.5), -9.0, 11.0)
                     };
+                    let (dy_t, dy_s) = (dy_t * tt, dy_s * tt);
                     let cy = row.center().y;
                     let g = socle::ui::trunc(ui, &r.titre, police, p.text, max_w);
                     let ty = if r.sous.is_empty() { cy } else { cy + dy_t };
@@ -1784,6 +1835,7 @@ impl App {
                 }
             }
         }
+        ui.set_clip_rect(clip);
         if let Some(k) = epingler
             && let Some(r) = self.res.get(k).cloned()
         {
@@ -1802,7 +1854,8 @@ impl App {
         let barre = Rect::from_min_size(fen.min + vec2(MARGE, MARGE), vec2(LARGEUR, self.hauteur()));
         let ppp = ui.ctx().pixels_per_point();
         let px = |v: f32| (v * ppp).round() as i32;
-        self.barre_px = [px(barre.left()), px(barre.top()), px(barre.right()), px(barre.bottom()), px(RAYON)];
+        let rayon = self.rayon();
+        self.barre_px = [px(barre.left()), px(barre.top()), px(barre.right()), px(barre.bottom()), px(rayon)];
         let reflet = if !self.hab.avec_image() && !self.verre_capture() {
             p.border
         } else if self.hab.sombre() {
@@ -1810,7 +1863,7 @@ impl App {
         } else {
             Color32::WHITE.gamma_multiply(0.75)
         };
-        ui.painter().rect_stroke(barre, RAYON, egui::Stroke::new(1.0, reflet), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(barre, rayon, egui::Stroke::new(1.0, reflet), egui::StrokeKind::Inside);
 
         let champ = Rect::from_min_size(barre.min, vec2(barre.width(), CHAMP));
         self.dessiner_champ(ui, champ, 21.0);
@@ -1833,7 +1886,8 @@ impl App {
         // --- Pied : touches de la maquette, ou message ; « Alt+Espace » ouvre l'accueil ---
         let pied = Rect::from_min_size(pos2(barre.left(), barre.bottom() - PIED), vec2(barre.width(), PIED));
         ui.painter().hline(barre.left() + 1.0..=barre.right() - 1.0, pied.top(), egui::Stroke::new(1.0, p.border));
-        let g = ui.painter().layout_no_wrap("Alt+Espace".replace("Espace", tr!("Espace")), gras(12.0), p.accent);
+        let k = if self.s.raccourci_barre.is_empty() { tr!("Accueil").to_string() } else { socle::i18n::keys(&self.s.raccourci_barre) };
+        let g = ui.painter().layout_no_wrap(k, gras(12.0), p.accent);
         let bouton = Rect::from_min_max(pos2(pied.right() - 20.0 - g.size().x - 8.0, pied.center().y - 12.0), pos2(pied.right() - 12.0, pied.center().y + 12.0));
         let rep = ui.interact(bouton, ui.scope_id().with("accueil"), Sense::click()).on_hover_text(tr!("Accueil"));
         socle::theme::anim::fond(ui, bouton, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(6));
@@ -1908,38 +1962,39 @@ impl App {
         }
     }
 
-    /// Réponse du thread du fond au changement du raccourci de l'accueil.
-    pub fn raccourci_pris(&mut self, r: Result<(), String>) {
+    /// Réponse du thread du fond au changement d'un raccourci.
+    pub fn raccourci_pris(&mut self, cible: crate::fond::Cible, r: Result<(), String>) {
+        let t = match cible {
+            crate::fond::Cible::Barre => &self.s.raccourci_barre,
+            crate::fond::Cible::Accueil => &self.s.raccourci_accueil,
+        };
         self.msg = Some(match r {
-            Ok(()) => (tr!("Raccourci de l'accueil : {r}", r = self.s.raccourci_accueil.as_str()), false),
-            Err(e) => (format!("{} : {e}", self.s.raccourci_accueil), true),
+            Ok(()) => (tr!("Raccourci : {r}", r = socle::i18n::keys(t)), false),
+            Err(e) => (format!("{} : {e}", socle::i18n::keys(t)), true),
         });
     }
 
-    /// Choix du raccourci de l'accueil (réglages de l'accueil).
+    /// Raccourcis globaux de la barre et de l'accueil (réglages de l'accueil). Double appui sur
+    /// celui de la barre = accueil.
     fn reglage_raccourci(&mut self, ui: &mut Ui) {
+        use socle::ui::raccourcis::{Entree, Raccourci, editeur};
         ui.label(egui::RichText::new(tr!("Raccourcis")).size(socle::theme::taille::TITRE).strong());
         ui.add_space(4.0);
-        let choix = [RACCOURCI_ACCUEIL, "Ctrl+Maj+Espace", "Win+Maj+Espace", "Ctrl+Alt+A", ""];
-        let nom = |s: &str| if s.is_empty() { tr!("Aucun").to_string() } else { s.replace("Maj", tr!("Maj")).replace("Espace", tr!("Espace")) };
-        ui.horizontal(|ui| {
-            socle::icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + vec2(0.0, 2.0), vec2(16.0, 16.0)), socle::icons::Icon::Keyboard, self.pal.muted);
-            ui.add_space(22.0);
-            ui.label(tr!("Accueil"));
-            ui.add_space(8.0);
-            let mut v = self.s.raccourci_accueil.clone();
-            egui::ComboBox::from_id_salt("raccourci-accueil").selected_text(nom(&v)).show_ui(ui, |ui| {
-                for c in choix {
-                    ui.selectable_value(&mut v, c.to_string(), nom(c));
-                }
-            });
-            if v != self.s.raccourci_accueil {
-                self.s.raccourci_accueil = v.clone();
-                self.saver.touch();
-                self.raccourci_change = Some(v);
+        let entree = |id: &str, nom: &str, defaut: &str, v: &str| Entree { raccourci: Raccourci::lire(v), ..Entree::new(id, nom, Raccourci::lire(defaut)) };
+        let mut liste = vec![
+            entree("barre", tr!("Barre"), RACCOURCI_BARRE, &self.s.raccourci_barre),
+            entree("accueil", tr!("Accueil"), RACCOURCI_ACCUEIL, &self.s.raccourci_accueil),
+        ];
+        if let Some(i) = editeur(ui, &self.pal, id_raccourcis(), "Lanceur", &mut liste) {
+            let v = liste[i].raccourci.map(|r| r.texte()).unwrap_or_default();
+            let cible = if i == 0 { crate::fond::Cible::Barre } else { crate::fond::Cible::Accueil };
+            match cible {
+                crate::fond::Cible::Barre => self.s.raccourci_barre = v.clone(),
+                crate::fond::Cible::Accueil => self.s.raccourci_accueil = v.clone(),
             }
-            ui.label(egui::RichText::new(format!("Alt+{} ×2", tr!("Espace"))).color(self.pal.muted).size(12.0));
-        });
+            self.saver.touch();
+            self.raccourci_change = Some((cible, v));
+        }
     }
 
     pub fn erreur(&mut self, e: String) {
@@ -1957,7 +2012,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], raccourci_accueil: String::new() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)

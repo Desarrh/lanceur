@@ -40,6 +40,8 @@ struct Gfx {
 }
 
 struct Runner {
+    /// Raccourcis globaux suspendus (saisie d'un raccourci dans les réglages).
+    suspendu: bool,
     ctx: egui::Context,
     gfx: Option<Gfx>,
     app: Option<app::App>,
@@ -255,6 +257,10 @@ impl Runner {
         self.visible = false;
         self.plein = false;
         self.ecran_attente = None;
+        if std::mem::take(&mut self.suspendu) {
+            fond::suspendre(false);
+        }
+        self.ctx.data_mut(|d| d.remove::<usize>(app::id_raccourcis()));
         if let Some(app) = self.app.as_mut() {
             app.cacher = false;
             app.retour_barre();
@@ -303,8 +309,12 @@ impl Runner {
             }
         });
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
-        if let Some(r) = app.raccourci_change.take() {
-            fond::changer_raccourci(&r);
+        if let Some((c, r)) = app.raccourci_change.take() {
+            fond::changer_raccourci(c, &r);
+        }
+        if app.en_capture != self.suspendu {
+            self.suspendu = app.en_capture;
+            fond::suspendre(self.suspendu);
         }
         if self.visible {
             app.hab.contour_texte(&self.ctx, &mut out.shapes);
@@ -509,9 +519,9 @@ impl ApplicationHandler<Evt> for Runner {
                 Some(app) if self.visible => app.recevoir_ecran(c),
                 _ => self.ecran_attente = Some(c),
             },
-            Evt::Fond(fond::Fond::Raccourci(r)) => {
+            Evt::Fond(fond::Fond::Raccourci(c, r)) => {
                 if let Some(app) = self.app.as_mut() {
-                    app.raccourci_pris(r);
+                    app.raccourci_pris(c, r);
                     if let Some(g) = &self.gfx {
                         g.window.request_redraw();
                     }
@@ -653,6 +663,7 @@ fn main() {
                     let _ = p.send_event(Evt::Fond(f));
                 }
             },
+            settings.raccourci_barre.clone(),
             settings.raccourci_accueil.clone(),
         );
         if let Ok(Err(e)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
@@ -677,6 +688,7 @@ fn main() {
         plein: false,
         ecran: None,
         ecran_attente: None,
+        suspendu: false,
         zoom: std::env::var("LANCEUR_ECHELLE").ok().and_then(|z| z.parse().ok()).filter(|_| socle::testmode::enabled()).unwrap_or(1.0f32).clamp(0.5, 3.0),
     };
     let _ = event_loop.run_app(&mut runner);

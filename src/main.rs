@@ -8,6 +8,8 @@ mod fond;
 mod icones;
 mod integr;
 mod moteur;
+#[cfg(feature = "capture")]
+mod script;
 mod sources;
 mod sysw;
 mod uia;
@@ -300,6 +302,8 @@ impl Runner {
         }
         let mut raw = gfx.egui.take_egui_input(&gfx.window);
         socle::testmode::prepare_input(&mut raw);
+        #[cfg(feature = "capture")]
+        script::touches(&mut raw);
         let tm = Instant::now();
         let out = self.ctx.run_ui(raw, |ui| {
             app.tick();
@@ -365,6 +369,33 @@ impl Runner {
             let _ = gfx.window.request_inner_size(physique(&gfx.window, self.zoom, app.taille_fenetre()));
             gfx.window.request_redraw();
         }
+        // Bande-annonce : `LANCEUR_SCRIPT` rejoue des états, une image par état (voir script.rs).
+        #[cfg(feature = "capture")]
+        if socle::testmode::enabled() && self.visible && script::actif() {
+            if let (Some(f), Some(e)) = (script::bureau(), self.ecran) {
+                let z = (e.origine.x, e.origine.y, e.taille.width, e.taille.height);
+                if let Some(c) = capture::prendre(z, z) {
+                    let px: Vec<u8> = c.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+                    let _ = image::save_buffer(&f, &px, c.w, c.h, image::ColorType::Rgb8);
+                }
+            }
+            match script::suivant() {
+                script::Pas::Attendre => gfx.window.request_redraw(),
+                script::Pas::Requete(q) => {
+                    app.taper(&q);
+                    gfx.window.request_redraw();
+                }
+                script::Pas::Image(f) => {
+                    if let Some((w, h, px)) = socle::testmode::capture(hwnd(&gfx.window)) {
+                        let _ = image::save_buffer(&f, &px, w, h, image::ColorType::Rgba8);
+                        let o = self.ecran.map_or((0, 0), |e| (e.barre.x - e.origine.x, e.barre.y - e.origine.y));
+                        eprintln!("image {} {} {} {w} {h}", f.display(), o.0, o.1);
+                    }
+                    gfx.window.request_redraw();
+                }
+                script::Pas::Fin => app.quitter = true,
+            }
+        }
         // Mode test : `LANCEUR_CAPTURE=f.png` capture la barre invisible puis quitte.
         if socle::testmode::enabled() && self.visible {
             self.images += 1;
@@ -389,6 +420,14 @@ impl Runner {
         }
         if app.cacher {
             self.cacher();
+            #[cfg(feature = "capture")]
+            if script::actif() {
+                if script::rouvrir() {
+                    self.afficher(None, false, None);
+                } else {
+                    el.exit();
+                }
+            }
         }
     }
 }

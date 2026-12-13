@@ -2027,6 +2027,10 @@ impl App {
         self.prefixe = None;
         self.normaliser();
         self.calculer();
+        #[cfg(feature = "capture")]
+        {
+            self.curseur_fin = true; // requêtes successives (script) : le curseur suit la fin du texte
+        }
     }
 
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.

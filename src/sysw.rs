@@ -76,6 +76,39 @@ fn tcp_table(af: u32) -> Vec<(u16, u32)> {
 }
 
 /// Processus en écoute TCP (IPv4 et IPv6) sur ce port, dédoublonnés par pid.
+#[cfg(feature = "capture")]
+pub fn listeners(port: u16) -> Vec<Listener> {
+    faux::listeners(port)
+}
+
+/// Bande-annonce (`--features capture`) : jamais la vraie table TCP ni un vrai processus.
+/// `LANCEUR_PORTS=3000,48213,C:\chemin\node.exe;…` est la seule table connue ; « tuer » retire la ligne.
+#[cfg(feature = "capture")]
+pub mod faux {
+    use super::*;
+    static TUES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn listeners(port: u16) -> Vec<Listener> {
+        let table = std::env::var("LANCEUR_PORTS").unwrap_or_default();
+        let tues = TUES.lock().unwrap();
+        table
+            .split(';')
+            .filter_map(|l| {
+                let mut c = l.splitn(3, ',');
+                let (p, pid, exe) = (c.next()?.parse::<u16>().ok()?, c.next()?.parse::<u32>().ok()?, PathBuf::from(c.next()?));
+                let name = exe.file_name()?.to_string_lossy().into_owned();
+                (p == port && !tues.contains(&pid)).then_some(Listener { pid, exe: Some(exe), name })
+            })
+            .collect()
+    }
+
+    pub fn kill(pid: u32) {
+        eprintln!("faux : processus {pid} retiré de la fausse table (aucun vrai processus touché)");
+        TUES.lock().unwrap().push(pid);
+    }
+}
+
+#[cfg(not(feature = "capture"))]
 pub fn listeners(port: u16) -> Vec<Listener> {
     let mut v: Vec<Listener> = Vec::new();
     for af in [AF_INET as u32, AF_INET6 as u32] {
@@ -118,6 +151,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Tue le processus seulement si son exe est toujours `expected` (les pid sont réutilisés).
+#[cfg(feature = "capture")]
+pub fn kill(pid: u32, _expected: &Path) -> Result<(), String> {
+    faux::kill(pid);
+    Ok(())
+}
+
+#[cfg(not(feature = "capture"))]
 pub fn kill(pid: u32, expected: &Path) -> Result<(), String> {
     let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {

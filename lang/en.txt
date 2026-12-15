@@ -362,3 +362,7 @@ Recap · ta semaine en une ligne = Recap · your week in one line
 projet {p} = project {p}
 Ouvre le projet dans l'éditeur = Opens the project in your editor
 {exe} a refusé la commande (code {code}). = {exe} rejected the command (code {code}).
+Clip · Entrée copie = Clip · Enter to copy
+Clip · champs : {c} = Clip · fields: {c}
+Copier « {nom} » = Copy "{nom}"
+« | » entre les champs = "|" between fields

@@ -54,6 +54,8 @@ const SECTION: f32 = 20.0;
 const BAS_LISTE: f32 = 18.0;
 const BILAN: f32 = 30.0;
 const PIED: f32 = 40.0;
+/// Place du bandeau de mise à jour (avancement, ou échec avec ses boutons).
+const BANDEAU_MAJ: f32 = 132.0;
 /// Hauteur maximale de la liste (au-delà : défilement qui suit la sélection).
 const LISTE_MAX: f32 = 470.0;
 
@@ -283,6 +285,9 @@ fn donnees_test() -> Option<Donnees> {
     if let Some(c) = t.exes.get("control") {
         (apps.control, apps.penombre, apps.control_scene, apps.control_micro, apps.control_son) = (Some(c.clone()), Some(c.clone()), true, true, true);
     }
+    if let Some(c) = t.exes.get("clip") {
+        (apps.memoire, apps.memoire_snippets) = (Some(c.clone()), true);
+    }
     if let Some(v) = t.exes.get("viewer") {
         (apps.viewer, apps.viewer_convert) = (Some(v.clone()), true);
     }
@@ -350,6 +355,7 @@ enum Evt {
     Fichiers(Arc<Fichiers>, Option<std::time::SystemTime>),
     Async(Req, Vec<Res>),
     Fait(Result<Option<String>, String>),
+    SnippetsClip(Vec<moteur::SnippetClip>),
     /// Fin d'une conversion Viewer : chemin du fichier créé.
     Converti(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
@@ -379,7 +385,11 @@ pub struct App {
     tx: Sender<Evt>,
     rx: Receiver<Evt>,
     maj: Option<socle::update::Release>,
-    maj_en_cours: bool,
+    /// Installation d'une mise à jour (socle) : avancement, échec, réessayer.
+    installation: socle::update::Installation,
+    /// Snippets de Clip (noms et champs), relus à l'ouverture et non pendant la frappe.
+    snippets_clip: Vec<moteur::SnippetClip>,
+    snippets_clip_le: Option<Instant>,
     /// Dernier fichier converti : la barre vide propose de l'ouvrir dans Files.
     converti: Option<std::path::PathBuf>,
     /// La barre doit se cacher (lu par la boucle principale).
@@ -497,7 +507,9 @@ impl App {
             tx,
             rx,
             maj: None,
-            maj_en_cours: false,
+            installation: socle::update::Installation::default(),
+            snippets_clip: vec![],
+            snippets_clip_le: None,
             converti: None,
             cacher: false,
             quitter: false,
@@ -537,6 +549,13 @@ impl App {
         app.charger_fichiers();
         app.recharger(); // taux de change du jour, en fond
         app.verifier_maj();
+        // Captures : `LANCEUR_MAJ=cours|echec` montre le bandeau de mise à jour sans rien télécharger.
+        if socle::testmode::enabled() && let Ok(m) = std::env::var("LANCEUR_MAJ") {
+            use socle::update::{Erreur, Etape, Etat, Release};
+            let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: String::new(), notes: String::new(), sha256: String::new() };
+            let etat = if m == "echec" { Etat::Echec(Erreur::Connexion) } else { Etat::EnCours { etape: Etape::Telechargement, part: 0.4 } };
+            app.installation.montrer(&UPDATER, &r, etat);
+        }
         app
     }
 
@@ -584,6 +603,7 @@ impl App {
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
         self.relire_snippets();
+        self.relire_snippets_clip();
         self.converti = None;
         self.verifier_maj();
         self.q.clear();
@@ -740,7 +760,8 @@ impl App {
     pub fn hauteur(&self) -> f32 {
         let liste: f32 = self.lignes().iter().map(|x| x.1).sum::<f32>().min(LISTE_MAX);
         let bilan = if self.bilan_ligne().is_some() { BILAN } else { 0.0 };
-        CHAMP + bilan + if liste > 0.0 { liste + BAS_LISTE } else { 0.0 } + PIED
+        let maj = if self.installation.etat() == socle::update::Etat::Repos { 0.0 } else { BANDEAU_MAJ };
+        CHAMP + bilan + if liste > 0.0 { liste + BAS_LISTE } else { 0.0 } + maj + PIED
     }
 
     /// Taille de la fenêtre de la barre (points) : la barre, le bureau autour, les préfixes dessous.
@@ -758,6 +779,7 @@ impl App {
                 appris: &self.s.appris,
                 taux: &d.taux,
                 snippets: &self.s.snippets,
+                snippets_clip: &self.snippets_clip,
                 projets: &d.projets,
                 apps: &d.apps,
                 sel: self.sel.as_deref(),
@@ -943,10 +965,6 @@ impl App {
                     changer = true;
                 }
                 Evt::Fait(r) => {
-                    // Une installation réussie quitte le processus : arriver ici = elle a échoué ou autre action.
-                    if r.is_err() {
-                        self.maj_en_cours = false;
-                    }
                     match r {
                         Ok(Some(m)) => self.msg = Some((m, false)),
                         Ok(None) => {}
@@ -956,6 +974,10 @@ impl App {
                         self.asyncs.clear(); // l'état a changé (serveurs coupés…)
                         changer = true;
                     }
+                }
+                Evt::SnippetsClip(v) => {
+                    self.snippets_clip = v;
+                    changer = true;
                 }
                 Evt::Converti(r) => match r {
                     Ok(Some(chemin)) => {
@@ -1004,6 +1026,25 @@ impl App {
         let _ = self.saver.flush(ecriture(), &self.s);
     }
 
+    /// Snippets de Clip : relus en fond à l'ouverture (au plus toutes les 20 s), jamais pendant la frappe.
+    fn relire_snippets_clip(&mut self) {
+        if !self.d.apps.memoire_snippets || self.snippets_clip_le.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+            return;
+        }
+        self.snippets_clip_le = Some(Instant::now());
+        let apps = self.d.apps.clone();
+        self.fond(move || Evt::SnippetsClip(integr::snippets_clip(&apps)));
+    }
+
+    /// La nouvelle version tourne : on enregistre et on ferme (même barre cachée).
+    pub fn maj_terminee(&mut self) -> bool {
+        let fin = self.installation.terminee();
+        if fin {
+            self.flush();
+        }
+        fin
+    }
+
     /// Applique `s.langue`. Les détails des apps et jeux sont fabriqués au chargement : on recharge.
     fn changer_langue(&mut self) {
         langue(&self.s.langue);
@@ -1039,14 +1080,11 @@ impl App {
         let action = if alt { r.alt.clone().unwrap_or(r.action.clone()) } else { r.action.clone() };
         if r.cle.as_deref() == Some("maj") {
             if let Some(m) = self.maj.clone()
-                && !self.maj_en_cours
+                && self.installation.etat() == socle::update::Etat::Repos
             {
-                self.maj_en_cours = true;
                 self.flush();
-                self.msg = Some((tr!("Mise à jour en cours…").into(), false));
-                self.fond(move || Evt::Fait(UPDATER.install(&m, &|_| {}).and_then(|exe| socle::update::relaunch(&exe)).map(|_| {
-                    std::process::exit(0);
-                })));
+                let c = self.ctx.clone();
+                self.installation.lancer(&UPDATER, &m, move || c.request_repaint());
             }
             return;
         }
@@ -1151,8 +1189,9 @@ impl App {
     /// Sans interface (`--action`) : exécute le premier résultat, en attendant le travail lent.
     pub fn action_directe(d: &Donnees, s: &mut Settings, q: &str) -> Result<Option<String>, String> {
         let mut asyncs = HashMap::new();
+        let clip = integr::snippets_clip(&d.apps);
         for _ in 0..2 {
-            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
+            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
             let (res, reqs) = moteur::requete(q, &cx);
             let lent: Vec<Req> = reqs.into_iter().filter(|r| !matches!(r, Req::Fichiers(_))).collect();
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
@@ -1957,6 +1996,17 @@ impl App {
         let total: f32 = self.lignes().iter().map(|x| x.1).sum();
         let zone = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), total.min(LISTE_MAX)));
         let clic = self.dessiner_liste(ui, zone);
+        // --- Mise à jour en cours ou ratée : le bandeau du socle, visible quoi qu'on tape ---
+        if self.installation.etat() != socle::update::Etat::Repos {
+            let haut = zone.bottom() + if total > 0.0 { BAS_LISTE } else { 0.0 } + 6.0;
+            let rc = Rect::from_min_size(pos2(barre.left() + 12.0, haut), vec2(barre.width() - 24.0, BANDEAU_MAJ - 10.0));
+            let mut fin = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rc), |ui| fin = socle::ui::maj::bandeau(ui, &p, &self.installation));
+            if fin {
+                self.flush();
+                self.quitter = true;
+            }
+        }
 
         // --- Pied : touches de la maquette, ou message ; « Alt+Espace » ouvre l'accueil ---
         let pied = Rect::from_min_size(pos2(barre.left(), barre.bottom() - PIED), vec2(barre.width(), PIED));

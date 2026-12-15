@@ -140,6 +140,8 @@ pub struct Apps {
     pub vigie_dev: bool,
     pub memoire: Option<PathBuf>,
     pub memoire_cherche: bool,
+    /// `MemoireCli` (ou `ClipCli`) contient `snippets` et `snippet` : « ;nom » montre aussi ceux de Clip.
+    pub memoire_snippets: bool,
     pub bilan: Option<PathBuf>,
     pub bilan_resume: bool,
     /// `BilanCli` contient `chiffres` : minutes d'écran, de concentration et de jeu du jour.
@@ -167,6 +169,13 @@ pub struct Apps {
     pub code: Option<PathBuf>,
     pub wt: Option<PathBuf>,
     pub claude: Option<PathBuf>,
+}
+
+/// Un snippet de Clip : son nom et les champs à remplir (jamais son texte).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnippetClip {
+    pub nom: String,
+    pub champs: Vec<String>,
 }
 
 /// Mémoire des choix : fréquence + récence par clé, et dernier choix pour une requête exacte.
@@ -218,6 +227,7 @@ pub struct Ctx<'a> {
     pub appris: &'a Appris,
     pub taux: &'a calc::Rates,
     pub snippets: &'a BTreeMap<String, String>,
+    pub snippets_clip: &'a [SnippetClip],
     pub projets: &'a [PathBuf],
     pub apps: &'a Apps,
     pub sel: Option<&'a str>,
@@ -538,22 +548,9 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Recap : calcul…"), "", Action::Rien)] } else { v };
     }
 
-    // Snippets ;nom
+    // Snippets ;nom (ceux de Clip d'abord, puis ceux de Launcher)
     if let Some(n) = q.strip_prefix(';') {
-        let mut v: Vec<(i32, Res)> = cx
-            .snippets
-            .iter()
-            .filter_map(|(k, t)| {
-                let s = if n.is_empty() { Some(0) } else { socle::fuzzy::score(k, n) }?;
-                let apercu: String = t.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
-                Some((s, Res::new(Ico::Copier, format!(";{k}"), apercu, Action::Copier(t.clone())).cle(format!("snip:{k}"))))
-            })
-            .collect();
-        if v.is_empty() {
-            return vec![Res::new(Ico::Copier, tr!("Aucun snippet"), tr!("Ajoute-les dans « snippets » des paramètres"), Action::Sys(Sys::Reglages))];
-        }
-        v.sort_by(|a, b| b.0.cmp(&a.0));
-        return v.into_iter().map(|x| x.1).collect();
+        return snippets(n, cx);
     }
 
     // :3000 → ce qui écoute sur le port.
@@ -799,6 +796,57 @@ fn aide(cx: &Ctx, max: usize, rot: u64) -> Vec<Res> {
         .collect()
 }
 
+/// `;nom` : les snippets de Clip, puis ceux de Launcher. Un snippet de Clip à champs : « ;nom » le
+/// choisit, puis `;nom valeur | valeur` remplit ses champs dans l'ordre.
+fn snippets(n: &str, cx: &Ctx) -> Vec<Res> {
+    let mut v: Vec<(i32, Res)> = vec![];
+    if let Some(exe) = cx.apps.memoire.as_ref().filter(|_| cx.apps.memoire_snippets) {
+        let e = exe.to_string_lossy().into_owned();
+        if let Some((nom, valeurs)) = n.split_once(' ')
+            && let Some(s) = cx.snippets_clip.iter().find(|s| !s.champs.is_empty() && s.nom.to_lowercase() == nom.to_lowercase())
+        {
+            return vec![snippet_champs(&e, s, valeurs)];
+        }
+        for s in cx.snippets_clip {
+            let Some(sc) = (if n.is_empty() { Some(0) } else { socle::fuzzy::score(&s.nom, n) }) else { continue };
+            let (action, sous) = if s.champs.is_empty() {
+                (Action::Sortie { exe: e.clone(), args: vec!["--snippet".into(), s.nom.clone()] }, tr!("Clip · Entrée copie").to_string())
+            } else {
+                (Action::Remplir(format!(";{} ", s.nom)), tr!("Clip · champs : {c}", c = s.champs.join(", ")))
+            };
+            v.push((sc, Res::new(Ico::Copier, format!(";{}", s.nom), sous, action).cle(format!("snipclip:{}", s.nom))));
+        }
+    }
+    for (k, t) in cx.snippets {
+        let Some(s) = (if n.is_empty() { Some(0) } else { socle::fuzzy::score(k, n) }) else { continue };
+        let apercu: String = t.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
+        v.push((s, Res::new(Ico::Copier, format!(";{k}"), apercu, Action::Copier(t.clone())).cle(format!("snip:{k}"))));
+    }
+    if v.is_empty() {
+        return vec![Res::new(Ico::Copier, tr!("Aucun snippet"), tr!("Ajoute-les dans « snippets » des paramètres"), Action::Sys(Sys::Reglages))];
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// Le snippet de Clip dont on remplit les champs dans la barre : valeurs séparées par `|`, dans l'ordre.
+fn snippet_champs(exe: &str, s: &SnippetClip, valeurs: &str) -> Res {
+    let vals: Vec<&str> = valeurs.split('|').map(str::trim).collect();
+    let mut args = vec!["--snippet".to_string(), s.nom.clone()];
+    let mut infos = vec![];
+    for (i, c) in s.champs.iter().enumerate() {
+        match vals.get(i).filter(|x| !x.is_empty()) {
+            Some(x) => {
+                args.extend(["--champ".to_string(), format!("{c}={x}")]);
+                infos.push(format!("{c} : {x}"));
+            }
+            None => infos.push(format!("{c} : …")),
+        }
+    }
+    let sous = format!("{} · {}", infos.join(" · "), tr!("« | » entre les champs"));
+    Res::new(Ico::Copier, tr!("Copier « {nom} »", nom = s.nom), sous, Action::Sortie { exe: exe.into(), args })
+}
+
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "'"))
 }
@@ -987,6 +1035,7 @@ mod tests {
         appris: Appris,
         taux: calc::Rates,
         snippets: BTreeMap<String, String>,
+        snippets_clip: Vec<SnippetClip>,
         projets: Vec<PathBuf>,
         apps: Apps,
         asyncs: HashMap<Req, Vec<Res>>,
@@ -1002,11 +1051,11 @@ mod tests {
         let index = socle::fuzzy::Index::from_iter(items.iter().map(|i| i.nom.as_str()));
         let mut snippets = BTreeMap::new();
         snippets.insert("mail".to_string(), "moi@exemple.fr".to_string());
-        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
+        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
     }
 
     fn cx<'a>(m: &'a Monde, derniere: Option<&'a Res>) -> Ctx<'a> {
-        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
+        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
     }
 
     #[test]
@@ -1299,5 +1348,35 @@ mod tests {
         let m = monde();
         let (r, _) = requete("?", &cx(&m, None));
         assert!(r.iter().all(|x| !x.titre.contains("clip") && !x.titre.contains("convertir")));
+    }
+
+    #[test]
+    fn snippets_de_clip_puis_ceux_de_launcher_avec_champs() {
+        let mut m = monde_suite();
+        m.apps.memoire_snippets = true;
+        m.snippets.insert("signature".into(), "texte de Launcher".into());
+        m.snippets_clip = vec![SnippetClip { nom: "signature".into(), champs: vec!["Nom".into(), "Lieu".into()] }, SnippetClip { nom: "mail".into(), champs: vec![] }];
+        let clip = "C:\\s\\Clip.exe";
+        // Même nom des deux côtés : Clip d'abord, rien n'est retiré.
+        let (r, reqs) = requete(";sign", &cx(&m, None));
+        assert!(reqs.is_empty(), "rien à lancer pendant la frappe");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].action, Action::Remplir(";signature ".into()));
+        assert_eq!(r[1].action, Action::Copier("texte de Launcher".into()));
+        // Sans champ : copie directe par Clip.
+        let (r, _) = requete(";mail", &cx(&m, None));
+        assert_eq!(r[0].action, sortie(clip, &["--snippet", "mail"]));
+        // Avec champs : valeurs séparées par « | », dans l'ordre, un argument par champ.
+        let (r, _) = requete(";signature Léa | Lyon", &cx(&m, None));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].action, sortie(clip, &["--snippet", "signature", "--champ", "Nom=Léa", "--champ", "Lieu=Lyon"]));
+        let (r, _) = requete(";SIGNATURE Léa", &cx(&m, None));
+        assert_eq!(r[0].action, sortie(clip, &["--snippet", "signature", "--champ", "Nom=Léa"]));
+        assert!(r[0].sous.contains("Lieu : …"));
+        // Clip trop ancien : comme avant.
+        m.apps.memoire_snippets = false;
+        let (r, _) = requete(";sign", &cx(&m, None));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].action, Action::Copier("texte de Launcher".into()));
     }
 }

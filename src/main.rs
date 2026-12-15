@@ -528,6 +528,11 @@ impl ApplicationHandler<Evt> for Runner {
     fn user_event(&mut self, el: &ActiveEventLoop, e: Evt) {
         match e {
             Evt::Repaint(t) => {
+                // Mise à jour finie pendant que la barre est cachée : personne ne dessine, on ferme ici.
+                if !self.visible && self.app.as_mut().is_some_and(|a| a.maj_terminee()) {
+                    el.exit();
+                    return;
+                }
                 if t <= Instant::now() {
                     if let Some(g) = &self.gfx {
                         g.window.request_redraw();

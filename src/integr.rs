@@ -131,6 +131,7 @@ pub fn detecter() -> Apps {
         files: un_de2(&["files", "explorateur"], &["Files.exe", "Explorateur.exe"]),
         vigie_dev: a_mot(&vigie, "VigieCli", "etat-dev") && a_mot(&vigie, "VigieCli", "couper-dev"),
         memoire_cherche: a_mot(&memoire, "MemoireCli", "chercher"),
+        memoire_snippets: ["snippets", "snippet"].iter().all(|m| a_mot(&memoire, "MemoireCli", m) || a_mot(&memoire, "ClipCli", m)),
         bilan_resume: a_mot(&bilan, "BilanCli", "resume"),
         bilan_chiffres: a_mot(&bilan, "BilanCli", "chiffres"),
         taches_cli: ["ajouter", "comprendre", "lister", "cocher"].iter().all(|m| a_mot(&taches, "TachesCli", m)),
@@ -421,6 +422,25 @@ fn formats(ext: &str, apps: &Apps) -> Vec<Res> {
         .unwrap_or_default()
 }
 
+/// `Clip --snippets --json` : noms et champs seulement (jamais le texte). Appelé à l'ouverture, pas pendant la frappe.
+pub fn snippets_clip(apps: &Apps) -> Vec<crate::moteur::SnippetClip> {
+    let Some(exe) = apps.memoire.as_ref().filter(|_| apps.memoire_snippets) else { return vec![] };
+    let Ok((0, out)) = sysw::run_capture(exe, &["--snippets", "--json"], Duration::from_millis(1500)) else { return vec![] };
+    let Ok(j) = serde_json::from_str::<serde_json::Value>(&ligne(&out)) else { return vec![] };
+    j.get("snippets")
+        .and_then(|s| s.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| {
+                    let nom = s.get("nom")?.as_str()?.to_string();
+                    let champs = s.get("champs").and_then(|c| c.as_array()).map(|c| c.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    Some(crate::moteur::SnippetClip { nom, champs })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Fichiers copiés dans l'Explorateur ; `cle` = chemin (jamais affiché en entier, jamais journalisé).
 fn presse_papiers() -> Vec<Res> {
     sysw::clipboard_files()
@@ -519,6 +539,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
                 return Err(if l.is_empty() { tr!("échec (code {code})", code = code) } else { l });
             }
             match args.first().map(String::as_str) {
+                Some("--snippet") => return Ok(Some(tr!("Copié dans le presse-papiers").into())),
                 Some("--ajouter") => return Ok(Some(tr!("Tâche ajoutée").into())),
                 Some("--cocher") => return Ok(Some(tr!("Tâche cochée").into())),
                 _ => {}
@@ -617,6 +638,17 @@ mod tests {
         let a = Action::Sortie { exe: ko.to_string_lossy().into_owned(), args: vec!["--convert".into(), "xyz".into(), r"C:\demo\video.mov".into()] };
         assert_eq!(executer(&a), Err("pas de conversion vers xyz".into()));
         let _ = (std::fs::remove_file(ok), std::fs::remove_file(ko));
+    }
+
+    #[test]
+    fn snippets_de_clip_noms_et_champs_seulement() {
+        let f = faux_viewer("snips", r#"echo {"v":1,"snippets":[{"nom":"signature","champs":["Nom","Lieu"]},{"nom":"mail","champs":[]},{"x":1}]}"#);
+        let apps = Apps { memoire: Some(f.clone()), memoire_snippets: true, ..Apps::default() };
+        let v = snippets_clip(&apps);
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].nom.as_str(), v[0].champs.len(), v[1].champs.len()), ("signature", 2, 0));
+        assert!(snippets_clip(&Apps::default()).is_empty());
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

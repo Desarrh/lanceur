@@ -128,6 +128,7 @@ impl App {
             appris: &self.s.appris,
             taux: &d.taux,
             snippets: &self.s.snippets,
+            snippets_clip: &self.snippets_clip,
             projets: &d.projets,
             apps: &d.apps,
             sel: None,

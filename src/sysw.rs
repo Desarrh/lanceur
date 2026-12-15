@@ -275,17 +275,26 @@ pub fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
     Ok((status.code().unwrap_or(-1), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// Lance un exe sans console et sans l'attendre (arguments séparés, jamais de chaîne de shell).
+/// Lance un exe sans console (arguments séparés, jamais de chaîne de shell). On l'attend 1,5 s au plus :
+/// sorti avec un code d'erreur (Ultimate : id inconnu = 2), c'est un refus ; encore vivant, c'est accepté.
 pub fn lancer(exe: &Path, args: &[String]) -> Result<(), String> {
-    Command::new(exe)
+    let mut enfant = Command::new(exe)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| tr!("Impossible de lancer {exe} : {e}.", exe = exe.display(), e = e))
+        .map_err(|e| tr!("Impossible de lancer {exe} : {e}.", exe = exe.display(), e = e))?;
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_millis(1500) {
+        match enfant.try_wait() {
+            Ok(Some(s)) if !s.success() => return Err(tr!("{exe} a refusé la commande (code {code}).", exe = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), code = s.code().unwrap_or(-1))),
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    Ok(())
 }
 
 /// Fichiers copiés dans l'Explorateur (liste CF_HDROP). Le contenu du presse-papiers n'est ni
@@ -401,6 +410,17 @@ mod tests {
         assert!(c.try_wait().expect("try_wait").is_none(), "l'enfant devait survivre");
         kill(pid, &cache()).expect("kill");
         c.wait().expect("wait");
+    }
+
+    #[test]
+    fn lancer_signale_un_refus_et_laisse_vivre_un_accepte() {
+        let f = std::env::temp_dir().join(format!("launcher-test-refus-{}.bat", std::process::id()));
+        std::fs::write(&f, "@exit /b 2\r\n").unwrap();
+        let r = lancer(&f, &["--play".into(), "steam:1".into()]);
+        assert!(r.is_err_and(|e| e.contains('2')));
+        std::fs::write(&f, "@exit /b 0\r\n").unwrap();
+        assert!(lancer(&f, &["--play".into(), "steam:1".into()]).is_ok());
+        let _ = std::fs::remove_file(f);
     }
 
     #[test]

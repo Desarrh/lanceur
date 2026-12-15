@@ -3,6 +3,8 @@
 mod app;
 mod audio;
 mod calc;
+mod espace;
+mod fenetres;
 mod capture;
 mod fond;
 mod icones;

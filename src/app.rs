@@ -213,6 +213,15 @@ pub struct Settings {
     /// Résultats épinglés (barre vide, accueil), dans l'ordre où ils ont été épinglés.
     #[serde(default)]
     pub epingles: Vec<Res>,
+    /// Espaces de travail (voir `espace.rs`).
+    #[serde(default)]
+    pub espaces: Vec<crate::espace::Espace>,
+    /// Dernier espace ouvert (pour « espace jeu »).
+    #[serde(default)]
+    pub espace_actif: Option<String>,
+    /// Étapes de la bascule vers le jeu déjà faites, à défaire au retour.
+    #[serde(default)]
+    pub bascule: Vec<String>,
     /// Raccourci global qui ouvre l'accueil directement (vide = aucun).
     #[serde(default = "raccourci_defaut")]
     pub raccourci_accueil: String,
@@ -225,7 +234,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
 
@@ -284,6 +293,9 @@ fn donnees_test() -> Option<Donnees> {
     let mut apps = Apps { code: x("Code"), wt: x("wt"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
     if let Some(c) = t.exes.get("control") {
         (apps.control, apps.penombre, apps.control_scene, apps.control_micro, apps.control_son) = (Some(c.clone()), Some(c.clone()), true, true, true);
+    }
+    if let Some(l) = t.exes.get("lookout") {
+        (apps.vigie, apps.vigie_pause) = (Some(l.clone()), true);
     }
     if let Some(c) = t.exes.get("clip") {
         (apps.memoire, apps.memoire_snippets) = (Some(c.clone()), true);
@@ -356,6 +368,8 @@ enum Evt {
     Async(Req, Vec<Res>),
     Fait(Result<Option<String>, String>),
     SnippetsClip(Vec<moteur::SnippetClip>),
+    /// Fin d'une commande d'espace.
+    Espace(crate::espace::Resultat),
     /// Fin d'une conversion Viewer : chemin du fichier créé.
     Converti(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
@@ -390,6 +404,10 @@ pub struct App {
     /// Snippets de Clip (noms et champs), relus à l'ouverture et non pendant la frappe.
     snippets_clip: Vec<moteur::SnippetClip>,
     snippets_clip_le: Option<Instant>,
+    /// Assistant « Enregistrer ce qui est ouvert » en cours.
+    assistant: Option<crate::espace::Assistant>,
+    /// Vrai quand l'utilisateur vient de confirmer la ligne choisie (commande de serveur vue en clair).
+    confirme_vu: bool,
     /// Dernier fichier converti : la barre vide propose de l'ouvrir dans Files.
     converti: Option<std::path::PathBuf>,
     /// La barre doit se cacher (lu par la boucle principale).
@@ -510,6 +528,8 @@ impl App {
             installation: socle::update::Installation::default(),
             snippets_clip: vec![],
             snippets_clip_le: None,
+            assistant: None,
+            confirme_vu: false,
             converti: None,
             cacher: false,
             quitter: false,
@@ -780,17 +800,29 @@ impl App {
                 taux: &d.taux,
                 snippets: &self.s.snippets,
                 snippets_clip: &self.snippets_clip,
+                espaces: &self.s.espaces,
                 projets: &d.projets,
                 apps: &d.apps,
                 sel: self.sel.as_deref(),
                 derniere: self.s.derniere.as_ref(),
                 asyncs: &self.asyncs,
             };
-            moteur::requete(&self.texte(), &cx)
+            match &self.assistant {
+                Some(a) => (a.lignes(&self.q).into_iter().enumerate().map(|(i, (titre, sous, case))| {
+                    let titre = match case {
+                        Some(c) => format!("{} {titre}", if c { "☑" } else { "☐" }),
+                        None => titre,
+                    };
+                    let mut r = Res::new(if case.is_some() { Ico::App } else { Ico::Repeter }, titre, sous, Action::Espace(moteur::CmdEspace::Assistant(i)));
+                    r.section = Some(tr!("Nouvel espace").into());
+                    r
+                }).collect(), vec![]),
+                None => moteur::requete(&self.texte(), &cx),
+            }
         };
         // Commandes d'apparence du socle : la barre tient lieu de palette Ctrl+K.
         let t = self.texte();
-        if self.prefixe.is_none() && t.trim().chars().count() >= 3 {
+        if self.assistant.is_none() && self.prefixe.is_none() && t.trim().chars().count() >= 3 {
             for c in self.hab.commandes().into_iter().filter(|c| c.enabled && mots_commencent(&format!("{} {}", c.group, c.label), t.trim())) {
                 res.push(Res::new(Ico::Commande, c.label, tr!("Launcher · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
@@ -799,7 +831,7 @@ impl App {
         if !self.vide() {
             self.converti = None;
         }
-        if self.vide() && let Some(p) = &self.converti {
+        if self.assistant.is_none() && self.vide() && let Some(p) = &self.converti {
             let nom = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let dossier = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
             let action = match &self.d.apps.files {
@@ -812,7 +844,7 @@ impl App {
             res.insert(0, r);
         }
         // Barre vide : les épinglés d'abord (sans doublon dans les récents).
-        if self.vide() && self.sel.is_none() && !self.s.epingles.is_empty() {
+        if self.assistant.is_none() && self.vide() && self.sel.is_none() && !self.s.epingles.is_empty() {
             let ep = self.s.epingles.clone();
             res.retain(|r| r.section.as_deref() == Some(tr!("Dernière action")) || self.epingle(r).is_none());
             let sec = tr!("Épinglés").to_string();
@@ -830,7 +862,7 @@ impl App {
             }
         }
         res.sort_by_key(|r| ordre.iter().position(|s| s == section(r)));
-        if self.vide() && let Some(m) = &self.maj {
+        if self.assistant.is_none() && self.vide() && let Some(m) = &self.maj {
             res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour Launcher ({v})", v = m.version), "", Action::Rien).cle("maj"));
         }
         let texte = self.texte();
@@ -975,6 +1007,23 @@ impl App {
                         changer = true;
                     }
                 }
+                Evt::Espace(r) => {
+                    if let Some(e) = r.espace {
+                        match self.s.espaces.iter_mut().find(|x| x.nom == e.nom) {
+                            Some(x) => *x = e,
+                            None => self.s.espaces.push(e),
+                        }
+                    }
+                    if let Some(f) = r.faites {
+                        self.s.bascule = f;
+                    }
+                    if r.actif.is_some() {
+                        self.s.espace_actif = r.actif;
+                    }
+                    self.saver.touch();
+                    self.msg = Some((r.message, r.erreur));
+                    changer = true;
+                }
                 Evt::SnippetsClip(v) => {
                     self.snippets_clip = v;
                     changer = true;
@@ -1093,8 +1142,98 @@ impl App {
             self.msg = Some((tr!("Entrée encore pour confirmer : {t}", t = r.titre), false));
             return;
         }
+        self.confirmer_vu(r.confirmer);
         self.confirm = None;
         self.executer(r, action);
+        self.confirme_vu = false;
+    }
+
+    fn confirmer_vu(&mut self, vu: bool) {
+        self.confirme_vu = vu;
+    }
+
+    /// Systèmes des espaces : le vrai, ou en test un système muet (aucune vraie fenêtre ni aucun vrai processus).
+    fn systeme_espaces() -> Box<dyn crate::espace::Systeme + Send> {
+        if socle::testmode::enabled() { Box::new(crate::espace::Muet) } else { Box::new(crate::fenetres::Reel) }
+    }
+
+    fn outils(&self) -> crate::espace::Outils {
+        let a = &self.d.apps;
+        let s = |p: &Option<std::path::PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
+        crate::espace::Outils { lookout: s(&a.vigie), pause: a.vigie_pause, control: s(&a.control), scene: a.control_scene, ultimate: s(&a.ultimate) }
+    }
+
+    /// Une commande d'espace : l'assistant se fait ici (rapide), le reste sur un thread.
+    fn commande_espace(&mut self, cmd: moteur::CmdEspace) {
+        use moteur::CmdEspace as C;
+        match &cmd {
+            C::Nouveau(projet) => {
+                let sys = Self::systeme_espaces();
+                self.assistant = Some(crate::espace::Assistant::nouveau(sys.fenetres(), sys.ecrans(), projet.clone(), std::process::id()));
+                self.q.clear();
+                self.prefixe = None;
+                self.focus = true;
+                self.calculer();
+            }
+            C::Assistant(i) => {
+                use crate::espace::Suite;
+                let q = self.q.clone();
+                let Some(a) = self.assistant.as_mut() else { return };
+                let avant = a.etape;
+                match a.entrer(*i, &q) {
+                    Suite::Rien => {
+                        if a.etape != avant {
+                            self.q.clear();
+                        }
+                    }
+                    Suite::Refus(m) => self.msg = Some((m, true)),
+                    Suite::Fini(e) => {
+                        self.msg = Some((tr!("Espace « {n} » enregistré", n = e.nom), false));
+                        self.s.espace_actif = Some(e.nom.clone());
+                        match self.s.espaces.iter_mut().find(|x| x.nom == e.nom) {
+                            Some(x) => *x = e,
+                            None => self.s.espaces.push(e),
+                        }
+                        self.saver.touch();
+                        self.assistant = None;
+                        self.q.clear();
+                    }
+                }
+                self.focus = true;
+                self.calculer();
+            }
+            C::Importer(chemin) => {
+                let r = std::fs::read_to_string(chemin).map_err(|e| e.to_string()).and_then(|t| crate::espace::importer(&t));
+                match r {
+                    Ok(v) => {
+                        let n = v.len();
+                        for e in v {
+                            match self.s.espaces.iter_mut().find(|x| x.nom == e.nom) {
+                                Some(x) => *x = e,
+                                None => self.s.espaces.push(e),
+                            }
+                        }
+                        self.saver.touch();
+                        self.msg = Some((tr!("{n} espace(s) importé(s) : la commande du serveur sera à accepter", n = n), false));
+                    }
+                    Err(e) => self.msg = Some((e, true)),
+                }
+                self.q.clear();
+                self.calculer();
+            }
+            C::Ouvrir(nom) | C::Pause(nom) | C::Fermer(nom) | C::Jeu(Some(nom)) | C::Travail(Some(nom)) => self.lancer_espace(cmd.clone(), Some(nom.clone())),
+            C::Jeu(None) | C::Travail(None) => {
+                let nom = self.s.espace_actif.clone();
+                self.lancer_espace(cmd.clone(), nom)
+            }
+        }
+    }
+
+    fn lancer_espace(&mut self, cmd: moteur::CmdEspace, nom: Option<String>) {
+        let e = nom.as_ref().and_then(|n| self.s.espaces.iter().find(|e| &e.nom == n)).cloned();
+        let (o, faites, vu) = (self.outils(), self.s.bascule.clone(), self.confirme_vu);
+        self.msg = Some(("…".into(), false));
+        self.fond(move || Evt::Espace(crate::espace::executer(&cmd, e, &o, faites, vu, &*Self::systeme_espaces())));
     }
 
     /// Exécute l'action d'un résultat (de la liste ou d'une carte de l'accueil).
@@ -1140,6 +1279,10 @@ impl App {
             }
             Action::Sys(Sys::Accueil) => {
                 self.ouvrir_accueil();
+                return;
+            }
+            Action::Espace(cmd) => {
+                self.commande_espace(cmd.clone());
                 return;
             }
             Action::Sys(Sys::Apparence(id)) => {
@@ -1191,7 +1334,7 @@ impl App {
         let mut asyncs = HashMap::new();
         let clip = integr::snippets_clip(&d.apps);
         for _ in 0..2 {
-            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
+            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, espaces: &s.espaces, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
             let (res, reqs) = moteur::requete(q, &cx);
             let lent: Vec<Req> = reqs.into_iter().filter(|r| !matches!(r, Req::Fichiers(_))).collect();
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
@@ -1254,7 +1397,11 @@ impl App {
             self.calculer();
         }
         if echap {
-            if self.apparence {
+            if self.assistant.is_some() {
+                self.assistant = None;
+                self.q.clear();
+                self.calculer();
+            } else if self.apparence {
                 self.apparence = false;
             } else if self.vide() && self.accueil {
                 self.retour_barre();
@@ -1744,7 +1891,9 @@ impl App {
         }
         let edit_rect = Rect::from_min_max(pos2(x0, cy - taille * 0.7), pos2(droite, cy + taille * 0.7));
         let avant = self.q.clone();
+        let invite = self.assistant.as_ref().map(|a| a.invite());
         let aide = match self.prefixe {
+            _ if invite.is_some() => invite.as_deref().unwrap_or_default(),
             Some("p") => tr!("Jeu"),
             Some("d") => tr!("Projet"),
             Some("k") => tr!("Serveur ou :port"),
@@ -1921,7 +2070,13 @@ impl App {
                             if let Some(alt) = &r.alt {
                                 // Tâches et Pénombre : Maj+Entrée ouvre l'app, pas un dossier.
                                 let app = matches!(alt, Action::Ouvrir { cible, .. } if cible.to_lowercase().ends_with(".exe"));
-                                touches.push((format!("{} ↵", tr!("Maj")), if app { tr!("app") } else { tr!("dossier") }));
+                                let nom = match alt {
+                                    Action::Espace(moteur::CmdEspace::Pause(_)) => tr!("pause"),
+                                    Action::Espace(_) => tr!("fermer"),
+                                    _ if app => tr!("app"),
+                                    _ => tr!("dossier"),
+                                };
+                                touches.push((format!("{} ↵", tr!("Maj")), nom));
                             }
                         }
                     } else if action && projet_choisi.is_some() && r.cle == projet_choisi {
@@ -2128,6 +2283,16 @@ impl App {
 
     /// Mode test : tape une requête comme l'utilisateur.
     pub fn taper(&mut self, q: &str) {
+        // Captures : `assistant:<dossier>|<n>` démarre l'assistant d'espace et passe `n` étapes (« Suivant »).
+        if let Some(r) = q.strip_prefix("assistant:") {
+            let (projet, n) = r.split_once('|').unwrap_or((r, "0"));
+            self.commande_espace(moteur::CmdEspace::Nouveau(Some(projet.to_string()).filter(|p| !p.is_empty())));
+            for _ in 0..n.parse::<usize>().unwrap_or(0) {
+                let i = self.assistant.as_ref().map_or(0, |a| if a.etape == crate::espace::EtapeAssistant::Fenetres { a.fenetres.len() } else { 0 });
+                self.commande_espace(moteur::CmdEspace::Assistant(i));
+            }
+            return;
+        }
         self.q = q.to_string();
         self.prefixe = None;
         self.normaliser();
@@ -2141,7 +2306,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)

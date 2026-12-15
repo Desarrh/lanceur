@@ -6,6 +6,8 @@ Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A
 
 **0.11.0** : socle 0.6.1 (bandeau de mise à jour `socle::ui::maj` + `Installation`, fermeture même barre cachée ; `set_fenetre` non appelé : le fond « Windows » de la barre reste la capture de l'écran, comme avant) ; snippets de Clip (`Clip --snippets --json` à l'ouverture, `--snippet <nom> --champ K=V` ; marqueur `MemoireCli`/`ClipCli` avec `snippets snippet`).
 
+**0.12.0 : espaces de travail** (`espace.rs` : modèle, reconnaissance des fenêtres, ouvrir/pause/fermer/jeu/retour, assistant ; `fenetres.rs` : Win32 ; tout passe par le trait `Systeme`, simulé dans les tests, `Muet` en mode test). Fenêtre reconnue par programme + clé du titre (nom du projet) ou titre exact ; sans clé ni titre elle n'est jamais fermée. Pause par `Lookout --pause-projet/--reveil-projet` (marqueur `pause-projet reveil-projet`). Positions enregistrées en fractions de l'écran (écran par son nom, repli écran principal).
+
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
 - **Cibles** : ouverture < 50 ms, recherche < 5 ms, CPU ≈ 0 au repos.

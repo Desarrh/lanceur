@@ -2,6 +2,7 @@
 //! Pur et synchrone (testable) : ce qui est lent (fichiers, Vigie, Mémoire…) est demandé par une
 //! `Req`, calculé ailleurs sur un thread, puis relu dans `Ctx::asyncs` au tour suivant.
 use crate::calc;
+use crate::espace::Espace;
 use crate::sources::{Genre, Item};
 use serde::{Deserialize, Serialize};
 use socle::tr;
@@ -67,7 +68,26 @@ pub enum Action {
     Sys(Sys),
     /// Remplace le texte de la barre (complétion).
     Remplir(String),
+    /// Un espace de travail : ouvrir, fermer, basculer, enregistrer.
+    Espace(CmdEspace),
     Rien,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CmdEspace {
+    Ouvrir(String),
+    /// Mettre le projet en pause (Lookout), en retenant les positions.
+    Pause(String),
+    /// Fermer poliment les fenêtres de l'espace, en retenant les positions.
+    Fermer(String),
+    /// Basculer vers le jeu (espace par son nom, sinon le dernier ouvert).
+    Jeu(Option<String>),
+    Travail(Option<String>),
+    /// Assistant « Enregistrer ce qui est ouvert » (dossier du projet, si on part de `d projet`).
+    Nouveau(Option<String>),
+    Importer(String),
+    /// Ligne choisie dans l'assistant.
+    Assistant(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,6 +158,8 @@ pub struct Apps {
     pub vigie: Option<PathBuf>,
     /// Vigie déclare `etat-dev couper-dev` dans `VigieCli`.
     pub vigie_dev: bool,
+    /// Lookout sait `--pause-projet` et `--reveil-projet`.
+    pub vigie_pause: bool,
     pub memoire: Option<PathBuf>,
     pub memoire_cherche: bool,
     /// `MemoireCli` (ou `ClipCli`) contient `snippets` et `snippet` : « ;nom » montre aussi ceux de Clip.
@@ -228,6 +250,7 @@ pub struct Ctx<'a> {
     pub taux: &'a calc::Rates,
     pub snippets: &'a BTreeMap<String, String>,
     pub snippets_clip: &'a [SnippetClip],
+    pub espaces: &'a [Espace],
     pub projets: &'a [PathBuf],
     pub apps: &'a Apps,
     pub sel: Option<&'a str>,
@@ -601,7 +624,11 @@ fn lettre_dispo(l: &str, a: &Apps) -> bool {
 fn mot_cle(tete: &str, reste: &str, a_espace: bool, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     let t = socle::fuzzy::fold(tete);
     if !a_espace {
-        return if matches!(t.as_str(), "aide" | "help" | "astuces" | "tips") { aide(cx, usize::MAX, 0) } else { vec![] };
+        return match t.as_str() {
+            "aide" | "help" | "astuces" | "tips" => aide(cx, usize::MAX, 0),
+            "espace" | "workspace" | "ws" => espaces(&t, "", cx),
+            _ => vec![],
+        };
     }
     let lettre = match t.as_str() {
         "clip" | "clipboard" | "presse-papiers" => "v",
@@ -614,6 +641,7 @@ fn mot_cle(tete: &str, reste: &str, a_espace: bool, cx: &Ctx, reqs: &mut Vec<Req
         "mode" | "scene" => return scenes(reste, cx),
         "micro" | "mic" => return micro(reste, cx),
         "convertir" | "convert" => return convertir(reste, cx, reqs),
+        "espace" | "workspace" | "ws" | "ouvrir" | "open" | "fermer" | "close" => return espaces(&t, reste, cx),
         _ => return vec![],
     };
     if lettre_dispo(lettre, cx.apps) { requete_(&format!("{lettre} {reste}"), cx, reqs) } else { vec![] }
@@ -648,6 +676,86 @@ fn scenes(reste: &str, cx: &Ctx) -> Vec<Res> {
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v.into_iter().map(|x| x.1).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Espaces de travail
+// ---------------------------------------------------------------------------------------------
+
+fn ligne_espace(mut r: Res) -> Res {
+    r.section = Some(tr!("Espaces").into());
+    r
+}
+
+/// « Ouvrir X » : avec la commande du serveur en clair, et deux Entrée, tant qu'elle n'est pas acceptée.
+fn ligne_ouvrir(e: &Espace, cx: &Ctx) -> Res {
+    let a_accepter = e.serveur.as_ref().filter(|s| !s.approuve);
+    let sous = match a_accepter {
+        Some(s) => tr!("lance « {c} » : Entrée deux fois pour accepter", c = s.ligne),
+        None => tr!("{n} fenêtre(s) · {u} adresse(s)", n = e.fenetres.len(), u = e.urls.len()),
+    };
+    let mut r = Res::new(Ico::Code, tr!("Ouvrir « {n} »", n = e.nom), sous, Action::Espace(CmdEspace::Ouvrir(e.nom.clone()))).cle(format!("espace:{}", e.nom));
+    r.confirmer = a_accepter.is_some();
+    r.alt = Some(Action::Espace(if cx.apps.vigie_pause && e.projet.is_some() { CmdEspace::Pause(e.nom.clone()) } else { CmdEspace::Fermer(e.nom.clone()) }));
+    ligne_espace(r)
+}
+
+fn ligne_fermer(e: &Espace, cx: &Ctx, seulement_fenetres: bool) -> Vec<Res> {
+    let mut v = vec![];
+    if cx.apps.vigie_pause && e.projet.is_some() && !seulement_fenetres {
+        v.push(ligne_espace(Res::new(Ico::Jauge, tr!("Mettre « {n} » en pause", n = e.nom), tr!("Lookout · libère la RAM, retient les positions"), Action::Espace(CmdEspace::Pause(e.nom.clone())))));
+    }
+    v.push(ligne_espace(Res::new(Ico::Tuer, tr!("Fermer les fenêtres de « {n} »", n = e.nom), tr!("poliment : chaque appli peut demander d'enregistrer"), Action::Espace(CmdEspace::Fermer(e.nom.clone())))));
+    v
+}
+
+/// `espace`, `ouvrir x`, `fermer x`, `espace jeu`, `espace travail`, `espace importer <fichier>`.
+fn espaces(mot: &str, reste: &str, cx: &Ctx) -> Vec<Res> {
+    let q = reste.trim();
+    let trouve = |q: &str| -> Vec<&Espace> {
+        let mut v: Vec<(i32, &Espace)> = cx.espaces.iter().filter_map(|e| if q.is_empty() { Some((0, e)) } else { socle::fuzzy::score(&e.nom, q).map(|s| (s, e)) }).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.into_iter().map(|x| x.1).collect()
+    };
+    match mot {
+        "ouvrir" | "open" => {
+            if q.is_empty() { vec![] } else { trouve(q).into_iter().map(|e| ligne_ouvrir(e, cx)).collect() }
+        }
+        "fermer" | "close" => {
+            let bas = q.to_lowercase();
+            let (nom, fen) = ["fenetres", "fenêtres", "windows"].iter().find_map(|s| bas.strip_suffix(s).map(|n| (&q[..n.len()], true))).unwrap_or((q, false));
+            if nom.trim().is_empty() { vec![] } else { trouve(nom.trim()).into_iter().flat_map(|e| ligne_fermer(e, cx, fen)).collect() }
+        }
+        _ => {
+            let (premier, suite) = q.split_once(' ').map_or((q, ""), |(a, b)| (a, b.trim()));
+            let suite_nom = || Some(suite.to_string()).filter(|s| !s.is_empty());
+            let jeu = |nom: Option<String>| ligne_espace(Res::new(Ico::Jeu, tr!("Basculer vers le jeu"), tr!("pause du projet, mode jeu, scène, Ultimate"), Action::Espace(CmdEspace::Jeu(nom))).confirmer());
+            let travail = |nom: Option<String>| ligne_espace(Res::new(Ico::Terminal, tr!("Revenir au travail"), tr!("défait le mode jeu et la scène, range l'espace"), Action::Espace(CmdEspace::Travail(nom))));
+            let nouveau = || ligne_espace(Res::new(Ico::Fichier, tr!("Enregistrer ce qui est ouvert"), tr!("fenêtres, adresses web, serveur de dev"), Action::Espace(CmdEspace::Nouveau(None))).cle("espace:nouveau"));
+            match socle::fuzzy::fold(premier).as_str() {
+                "jeu" | "game" | "play" => vec![jeu(suite_nom())],
+                "travail" | "work" => vec![travail(suite_nom())],
+                "importer" | "import" if !suite.is_empty() => vec![ligne_espace(Res::new(Ico::Fichier, tr!("Importer des espaces"), tr!("rien ne s'exécute sans ton accord"), Action::Espace(CmdEspace::Importer(suite.trim_matches('"').to_string()))))],
+                "nouveau" | "new" | "enregistrer" | "save" => vec![nouveau()],
+                _ if q.is_empty() => {
+                    let mut v = vec![nouveau()];
+                    v.extend(cx.espaces.iter().take(8).map(|e| ligne_ouvrir(e, cx)));
+                    if cx.apps.ultimate.is_some() || cx.apps.control_scene || cx.apps.vigie.is_some() {
+                        v.push(jeu(None));
+                        v.push(travail(None));
+                    }
+                    v
+                }
+                _ => {
+                    let mut v: Vec<Res> = trouve(q).into_iter().map(|e| ligne_ouvrir(e, cx)).collect();
+                    if v.is_empty() {
+                        v.push(nouveau());
+                    }
+                    v
+                }
+            }
+        }
+    }
 }
 
 /// `micro off`, `micro on` : sourdine par Control.
@@ -1011,6 +1119,10 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
             a.push(Res::new(Ico::Code, tr!("Ouvrir dans l'éditeur"), "VS Code", Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }));
         }
         a.push(Res::new(Ico::Dossier, tr!("Ouvrir le dossier"), ps.clone(), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }));
+        match cx.espaces.iter().find(|e| e.projet.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&ps))) {
+            Some(e) => a.push(ligne_ouvrir(e, cx)),
+            None => a.push(Res::new(Ico::Fichier, tr!("Enregistrer un espace pour ce projet"), tr!("fenêtres, adresses web, serveur de dev"), Action::Espace(CmdEspace::Nouveau(Some(ps.clone()))))),
+        }
         if let Some(u) = crate::sources::github(p) {
             a.push(Res::new(Ico::Web, tr!("Voir sur GitHub"), u.trim_start_matches("https://").to_string(), Action::Ouvrir { cible: u, args: None, dossier: None }));
         }
@@ -1036,6 +1148,7 @@ mod tests {
         taux: calc::Rates,
         snippets: BTreeMap<String, String>,
         snippets_clip: Vec<SnippetClip>,
+        espaces: Vec<Espace>,
         projets: Vec<PathBuf>,
         apps: Apps,
         asyncs: HashMap<Req, Vec<Res>>,
@@ -1051,11 +1164,11 @@ mod tests {
         let index = socle::fuzzy::Index::from_iter(items.iter().map(|i| i.nom.as_str()));
         let mut snippets = BTreeMap::new();
         snippets.insert("mail".to_string(), "moi@exemple.fr".to_string());
-        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
+        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], espaces: vec![], projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
     }
 
     fn cx<'a>(m: &'a Monde, derniere: Option<&'a Res>) -> Ctx<'a> {
-        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
+        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, espaces: &m.espaces, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
     }
 
     #[test]
@@ -1378,5 +1491,69 @@ mod tests {
         let (r, _) = requete(";sign", &cx(&m, None));
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].action, Action::Copier("texte de Launcher".into()));
+    }
+
+    fn espace_demo(approuve: bool) -> Espace {
+        Espace {
+            nom: "atelier".into(),
+            projet: Some("C:\\Dev\\lanceur".into()),
+            fenetres: vec![],
+            urls: vec![],
+            serveur: Some(crate::espace::Serveur { ligne: "npm run dev".into(), port: Some(3000), approuve }),
+        }
+    }
+
+    #[test]
+    fn espaces_ouvrir_fermer_basculer_sans_rien_cacher() {
+        let mut m = monde_suite();
+        m.espaces = vec![espace_demo(false)];
+        m.apps.vigie = Some("C:\\s\\Lookout.exe".into());
+        m.apps.vigie_pause = true;
+        let c = cx(&m, None);
+        let cmd = |a: &Action| if let Action::Espace(c) = a { Some(c.clone()) } else { None };
+        // Liste : enregistrer, l'espace, jeu et travail.
+        let (r, reqs) = requete("espace", &c);
+        assert!(reqs.iter().all(|x| matches!(x, Req::Fichiers(_))), "aucun programme lancé pendant la frappe");
+        let cmds: Vec<_> = r.iter().filter_map(|x| cmd(&x.action)).collect();
+        assert_eq!(cmds, vec![CmdEspace::Nouveau(None), CmdEspace::Ouvrir("atelier".into()), CmdEspace::Jeu(None), CmdEspace::Travail(None)]);
+        // La commande du serveur est montrée en clair, avec deux Entrée, tant qu'elle n'est pas acceptée.
+        let o = r.iter().find(|x| cmd(&x.action) == Some(CmdEspace::Ouvrir("atelier".into()))).unwrap();
+        assert!(o.confirmer && o.sous.contains("npm run dev"), "{}", o.sous);
+        assert_eq!(cmd(o.alt.as_ref().unwrap()), Some(CmdEspace::Pause("atelier".into())));
+        m.espaces = vec![espace_demo(true)];
+        let (r, _) = requete("ouvrir ate", &cx(&m, None));
+        assert!(!r[0].confirmer, "acceptée : plus de question");
+        assert_eq!(cmd(&r[0].action), Some(CmdEspace::Ouvrir("atelier".into())));
+        let (r, _) = requete("open atelier", &cx(&m, None));
+        assert_eq!(cmd(&r[0].action), Some(CmdEspace::Ouvrir("atelier".into())));
+        // « ouvrir » sans espace correspondant : rien de plus, la recherche normale continue.
+        let (r, _) = requete("ouvrir chrome", &cx(&m, None));
+        assert!(r.iter().all(|x| !matches!(x.action, Action::Espace(_))));
+        // Fermer : pause d'abord, puis fenêtres ; « fenêtres » seulement ces dernières.
+        let (r, _) = requete("fermer atelier", &cx(&m, None));
+        assert_eq!(r.iter().filter_map(|x| cmd(&x.action)).collect::<Vec<_>>(), vec![CmdEspace::Pause("atelier".into()), CmdEspace::Fermer("atelier".into())]);
+        let (r, _) = requete("close atelier windows", &cx(&m, None));
+        assert_eq!(r.iter().filter_map(|x| cmd(&x.action)).collect::<Vec<_>>(), vec![CmdEspace::Fermer("atelier".into())]);
+        m.apps.vigie_pause = false;
+        let (r, _) = requete("fermer atelier", &cx(&m, None));
+        assert_eq!(r.iter().filter_map(|x| cmd(&x.action)).collect::<Vec<_>>(), vec![CmdEspace::Fermer("atelier".into())], "Lookout trop ancien : pas de pause proposée");
+        // Basculer, revenir, importer.
+        let (r, _) = requete("espace jeu", &cx(&m, None));
+        assert_eq!(cmd(&r[0].action), Some(CmdEspace::Jeu(None)));
+        assert!(r[0].confirmer);
+        let (r, _) = requete("workspace work atelier", &cx(&m, None));
+        assert_eq!(cmd(&r[0].action), Some(CmdEspace::Travail(Some("atelier".into()))));
+        let (r, _) = requete("espace importer C:\\x\\e.json", &cx(&m, None));
+        assert_eq!(cmd(&r[0].action), Some(CmdEspace::Importer("C:\\x\\e.json".into())));
+    }
+
+    #[test]
+    fn d_projet_propose_l_espace() {
+        let mut m = monde_suite();
+        let (r, _) = requete("d lanc", &cx(&m, None));
+        assert!(r.iter().any(|x| x.action == Action::Espace(CmdEspace::Nouveau(Some("C:\\Dev\\lanceur".into())))));
+        m.espaces = vec![espace_demo(true)];
+        let (r, _) = requete("d lanc", &cx(&m, None));
+        assert!(r.iter().any(|x| x.action == Action::Espace(CmdEspace::Ouvrir("atelier".into()))));
     }
 }

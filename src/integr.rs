@@ -130,6 +130,7 @@ pub fn detecter() -> Apps {
         viewer,
         files: un_de2(&["files", "explorateur"], &["Files.exe", "Explorateur.exe"]),
         vigie_dev: a_mot(&vigie, "VigieCli", "etat-dev") && a_mot(&vigie, "VigieCli", "couper-dev"),
+        vigie_pause: ["pause-projet", "reveil-projet"].iter().all(|m| a_mot(&vigie, "VigieCli", m) || a_mot(&vigie, "LookoutCli", m)),
         memoire_cherche: a_mot(&memoire, "MemoireCli", "chercher"),
         memoire_snippets: ["snippets", "snippet"].iter().all(|m| a_mot(&memoire, "MemoireCli", m) || a_mot(&memoire, "ClipCli", m)),
         bilan_resume: a_mot(&bilan, "BilanCli", "resume"),
@@ -525,6 +526,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
         Action::Ouvrir { cible, args, dossier } => sysw::open(cible, args.as_deref(), dossier.as_deref().map(Path::new)).map(|_| None),
         Action::Reveler(p) => sysw::reveal(Path::new(p)).map(|_| None),
         Action::Copier(t) => sysw::set_clipboard(t).map(|_| Some(tr!("Copié dans le presse-papiers").into())),
+        Action::Espace(_) => Err(tr!("Les espaces s'utilisent depuis la barre").into()),
         Action::Lancer { exe, args } => sysw::lancer(Path::new(exe), args).map(|_| None),
         Action::Sortie { exe, args } => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();

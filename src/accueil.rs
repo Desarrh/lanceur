@@ -129,6 +129,7 @@ impl App {
             taux: &d.taux,
             snippets: &self.s.snippets,
             snippets_clip: &self.snippets_clip,
+            espaces: &self.s.espaces,
             projets: &d.projets,
             apps: &d.apps,
             sel: None,

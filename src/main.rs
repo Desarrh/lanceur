@@ -497,6 +497,14 @@ impl ApplicationHandler<Evt> for Runner {
                 }
             }
             self.app = Some(a);
+            let p = std::sync::Mutex::new(self.proxy.clone());
+            if let Some(a) = self.app.as_mut() {
+                a.maj_reveil(move || {
+                    if let Ok(p) = p.lock() {
+                        let _ = p.send_event(Evt::Repaint(Instant::now()));
+                    }
+                });
+            }
             // Démarrage caché : la recherche quotidienne part tout de suite.
             if self.app.as_mut().is_some_and(|a| a.maj_debut()) {
                 el.exit();

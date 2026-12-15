@@ -588,9 +588,19 @@ impl App {
             self.s.maj = self.maj.reglages.clone();
             self.saver.touch();
         }
+        // un échec arrivé fenêtre cachée : la barre lui laisse sa place à la prochaine ouverture
+        if self.maj.etat() != socle::update::Etat::Repos {
+            self.maj_actif = true;
+        }
         let v = self.maj.disponible().map(|r| r.tag.clone());
         crate::fond::version_dispo(v);
         self.maj_terminee()
+    }
+
+    /// `f` est appelée (sur un autre fil) à chaque changement d'une installation : fenêtre cachée,
+    /// egui n'annonce pas les demandes d'image suivantes.
+    pub fn maj_reveil(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        self.maj.reveiller_par(f);
     }
 
     /// Lance l'installation (pastille, résultat, menu de l'icône) ; le bandeau donne l'avancement.

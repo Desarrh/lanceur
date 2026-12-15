@@ -5,7 +5,7 @@ use super::*;
 use crate::sources::Genre;
 use egui::{Align2, CornerRadius, Pos2, Stroke, StrokeKind, UiBuilder};
 use socle::icons::Icon;
-use socle::theme::{Palette, anim, couleur};
+use socle::theme::{Palette, anim};
 
 /// Ce que l'accueil montre, calculé à son ouverture.
 pub(super) struct Vitrine {
@@ -151,17 +151,9 @@ impl App {
         self.executer(r, a);
     }
 
-    /// Accent tiré de l'image de fond (sauf accent choisi), et la palette qui va avec.
+    /// Palette de l'accueil : celle du socle (accent reçu, choisi ou tiré de l'image compris).
     fn palette_accueil(&self) -> Palette {
-        let mut p = *self.hab.palette();
-        let image = self.hab.calques().filter(|_| self.hab.avec_image()).and_then(|c| c.accent);
-        if let (Some(a), false) = (image, matches!(self.hab.apparence.accent, ModeAccent::Perso(_))) {
-            p.accent = a;
-            let noir = socle::theme::hex(0x0A0A0C);
-            p.on_accent = if couleur::contraste(Color32::WHITE, a) >= couleur::contraste(noir, a) { Color32::WHITE } else { noir };
-            p.sel_bg = a.gamma_multiply(if self.hab.sombre() { 0.28 } else { 0.20 });
-        }
-        p
+        *self.hab.palette()
     }
 
     /// Icône d'un résultat (texture chargée, sinon carré coloré de la maquette).
@@ -255,6 +247,10 @@ impl App {
 
         // --- Tête : l'heure en grand, la date ; recherche ; Bilan à droite ---
         let (js, jour, mois, h, mi, sec) = heure_locale();
+        // une image où le texte posé dessus ne se lit pas : l'heure et la date vont sur du verre
+        if self.hab.calques().is_some_and(|c| !c.texte_lisible_sur_base) {
+            self.plaque(ui, Rect::from_min_size(pos2(lx - 22.0, s.top() + 28.0), vec2(340.0, 112.0)), self.coin(22.0), &p);
+        }
         ui.painter().text(pos2(lx - 3.0, s.top() + 70.0), Align2::LEFT_CENTER, format!("{h:02}:{mi:02}"), fort(64.0), p.text);
         let date = tr!("{jour} {n} {mois}", jour = nom_jour(js), n = jour, mois = nom_mois(mois));
         ui.painter().text(pos2(lx, s.top() + 122.0), Align2::LEFT_CENTER, &date, FontId::proportional(15.0), sur_fond);

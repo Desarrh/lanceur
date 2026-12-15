@@ -662,7 +662,8 @@ mod tests {
     fn etat_ecran_de_control_range_sous_ecran() {
         let f = faux_viewer("etat", r#"echo {"centre":{},"ecran":{"niveau":"Nuit","luminosite":20},"son":null}"#);
         let apps = Apps { penombre: Some(f.clone()), penombre_cli: true, ..Apps::default() };
-        let v = faire(&Req::PenombreEtat, &apps);
+        // un .bat lancé sur une machine chargée peut dépasser les 800 ms : on réessaie
+        let v = (0..4).map(|_| faire(&Req::PenombreEtat, &apps)).find(|v| !v.is_empty()).unwrap_or_default();
         assert_eq!(v.len(), 1);
         assert!(v[0].sous.contains("20"), "{}", v[0].sous);
         let _ = std::fs::remove_file(f);

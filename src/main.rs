@@ -51,6 +51,8 @@ struct Runner {
     app: Option<app::App>,
     init: Option<(app::Settings, app::Donnees)>,
     next_repaint: Option<Instant>,
+    /// Dernier passage de la recherche de mise à jour, barre cachée.
+    maj_a: Instant,
     visible: bool,
     /// Heure d'ouverture : mesure (LANCEUR_MESURE) et garde contre une perte de focus immédiate.
     ouvert_a: Option<Instant>,
@@ -495,6 +497,11 @@ impl ApplicationHandler<Evt> for Runner {
                 }
             }
             self.app = Some(a);
+            // Démarrage caché : la recherche quotidienne part tout de suite.
+            if self.app.as_mut().is_some_and(|a| a.maj_debut()) {
+                el.exit();
+                return;
+            }
         }
         if let Some(inst) = self.instance.take() {
             let p = self.proxy.clone();
@@ -536,7 +543,7 @@ impl ApplicationHandler<Evt> for Runner {
         match e {
             Evt::Repaint(t) => {
                 // Mise à jour finie pendant que la barre est cachée : personne ne dessine, on ferme ici.
-                if !self.visible && self.app.as_mut().is_some_and(|a| a.maj_terminee()) {
+                if !self.visible && self.app.as_mut().is_some_and(|a| a.maj_debut()) {
                     el.exit();
                     return;
                 }
@@ -590,6 +597,11 @@ impl ApplicationHandler<Evt> for Runner {
                     app.set_demarrage(on);
                 }
             }
+            Evt::Fond(fond::Fond::MiseAJour) => {
+                if let Some(app) = self.app.as_mut() {
+                    app.maj_installer();
+                }
+            }
             Evt::Fond(fond::Fond::Quitter) => {
                 if let Some(app) = self.app.as_mut() {
                     app.flush();
@@ -610,6 +622,18 @@ impl ApplicationHandler<Evt> for Runner {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Barre cachée : la recherche quotidienne de mise à jour n'a que ce passage, une fois par heure.
+        if !self.visible && self.maj_a.elapsed() >= HEURE {
+            self.maj_a = Instant::now();
+            if self.app.as_mut().is_some_and(|a| a.maj_debut()) {
+                el.exit();
+                return;
+            }
+        }
+        if !self.visible && self.next_repaint.is_none() {
+            el.set_control_flow(ControlFlow::WaitUntil(self.maj_a + HEURE));
+            return;
+        }
         match self.next_repaint {
             Some(t) if t <= Instant::now() => {
                 self.next_repaint = None;
@@ -636,11 +660,13 @@ fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
+const HEURE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn main() {
     T0.get_or_init(Instant::now);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = socle::update::arguments();
     if socle::testmode::enabled() {
         socle::testmode::low_priority();
     }
@@ -721,12 +747,22 @@ fn main() {
             erreur = Some(e);
         }
     }
+    // Copper demande la fermeture (« Tout mettre à jour ») : enregistrer et quitter, sans question.
+    if !socle::testmode::enabled() {
+        let p = std::sync::Mutex::new(proxy.clone());
+        socle::copper::ecouter(move || {
+            if let Ok(p) = p.lock() {
+                let _ = p.send_event(Evt::Fond(fond::Fond::Quitter));
+            }
+        });
+    }
     let mut runner = Runner {
         ctx,
         gfx: None,
         app: None,
         init: Some((settings, donnees)),
         next_repaint: None,
+        maj_a: Instant::now(),
         visible: false,
         ouvert_a: None,
         mesure: std::env::var_os("LANCEUR_MESURE").is_some(),

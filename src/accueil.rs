@@ -261,6 +261,14 @@ impl App {
         // l'heure change : une image par minute, seulement pendant que l'accueil est ouvert
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(60 - sec.min(59) as u64));
 
+        // Mise à jour prête : pastille du socle après la date ; l'avancement s'y lit aussi
+        if let Some(r) = self.maj.disponible() {
+            let w = ui.painter().layout_no_wrap(r.tag.clone(), FontId::proportional(12.5), p.on_accent).size().x.max(34.0) + 34.0;
+            let dw = ui.painter().layout_no_wrap(date.clone(), FontId::proportional(15.0), sur_fond).size().x;
+            let rc = Rect::from_min_size(pos2(lx + dw + 16.0, s.top() + 111.0), vec2(w, 22.0));
+            ui.scope_builder(UiBuilder::new().max_rect(rc).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| self.maj.pastille(ui, &p));
+        }
+
         let sr = Rect::from_min_size(pos2(lx, s.top() + 156.0), vec2(620.0, 56.0));
         self.plaque(ui, sr, self.coin(28.0), &p);
         let k = socle::i18n::keys(&self.s.raccourci_barre).replace('+', " ");
@@ -368,6 +376,12 @@ impl App {
             x = rc.right() + 10.0;
         }
 
+        // --- Mise à jour en cours ou ratée : le bandeau du socle (le bloc le montre quand Apparence est ouverte) ---
+        let bw = (rx - (lx + 640.0)).min(440.0);
+        if bw > 200.0 {
+            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(pos2(lx + 640.0, s.top() + 148.0), vec2(bw, 120.0))), |ui| self.maj.bandeau(ui, &p));
+        }
+
         // --- Corps : réglages d'apparence, résultats d'une recherche, ou Reprendre et Fréquents ---
         let haut = s.top() + 252.0;
         let bas = by - 24.0;
@@ -383,6 +397,8 @@ impl App {
             ui.scope_builder(UiBuilder::new().max_rect(gauche), |ui| {
                 egui::ScrollArea::vertical().id_salt("app-g").auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_width(gauche.width() - 12.0);
+                    self.maj.bloc(ui, &p);
+                    ui.add_space(14.0);
                     self.hab.reglages_fond(ui);
                 });
             });

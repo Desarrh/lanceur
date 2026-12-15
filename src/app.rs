@@ -202,8 +202,9 @@ pub struct Settings {
     pub snippets: BTreeMap<String, String>,
     #[serde(default)]
     pub derniere: Option<Res>,
+    /// Mises à jour (socle) : vérification quotidienne et date de la dernière.
     #[serde(default)]
-    pub last_update_check: u64,
+    pub maj: socle::ui::maj::Reglages,
     /// `fr`, `en`, ou vide = langue de Windows.
     #[serde(default)]
     pub langue: String,
@@ -234,7 +235,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, last_update_check: 0, langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
 
@@ -374,7 +375,6 @@ enum Evt {
     Converti(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
     Action(Result<Option<String>, String>, Appris, Option<Res>),
-    Maj(Option<socle::update::Release>),
     Icone(String, Option<crate::icones::Img>),
 }
 
@@ -398,9 +398,10 @@ pub struct App {
     en_cours: HashSet<Req>,
     tx: Sender<Evt>,
     rx: Receiver<Evt>,
-    maj: Option<socle::update::Release>,
-    /// Installation d'une mise à jour (socle) : avancement, échec, réessayer.
-    installation: socle::update::Installation,
+    /// Mises à jour (socle) : recherche, installation, pastille, bandeau.
+    maj: socle::ui::maj::MiseAJour,
+    /// Le bandeau de mise à jour était dessiné à la dernière image : la barre lui laisse sa place.
+    maj_actif: bool,
     /// Snippets de Clip (noms et champs), relus à l'ouverture et non pendant la frappe.
     snippets_clip: Vec<moteur::SnippetClip>,
     snippets_clip_le: Option<Instant>,
@@ -487,6 +488,7 @@ impl App {
             hab.set_dossier_cache(app());
         }
         let pal = *hab.palette();
+        let maj0 = s.maj.clone();
         let (tx, rx) = channel();
         let (tx_verre, rx_verre) = channel();
         // Un seul thread pour les icônes (COM, cache disque des jaquettes) : rien ne bloque l'interface.
@@ -524,8 +526,8 @@ impl App {
             en_cours: HashSet::new(),
             tx,
             rx,
-            maj: None,
-            installation: socle::update::Installation::default(),
+            maj: socle::ui::maj::MiseAJour::new(UPDATER.clone(), maj0),
+            maj_actif: false,
             snippets_clip: vec![],
             snippets_clip_le: None,
             assistant: None,
@@ -568,24 +570,34 @@ impl App {
         };
         app.charger_fichiers();
         app.recharger(); // taux de change du jour, en fond
-        app.verifier_maj();
         // Captures : `LANCEUR_MAJ=cours|echec` montre le bandeau de mise à jour sans rien télécharger.
         if socle::testmode::enabled() && let Ok(m) = std::env::var("LANCEUR_MAJ") {
             use socle::update::{Erreur, Etape, Etat, Release};
             let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: String::new(), notes: String::new(), sha256: String::new() };
             let etat = if m == "echec" { Etat::Echec(Erreur::Connexion) } else { Etat::EnCours { etape: Etape::Telechargement, part: 0.4 } };
-            app.installation.montrer(&UPDATER, &r, etat);
+            app.maj.montrer(Some(r), etat, std::env::var_os("LANCEUR_COPPER").is_some());
+            app.maj_actif = true;
         }
         app
     }
 
-    /// Une fois par jour : au démarrage, puis à l'ouverture (l'app reste des semaines en fond).
-    fn verifier_maj(&mut self) {
-        if socle::update::due(self.s.last_update_check) && !socle::testmode::enabled() {
-            self.s.last_update_check = moteur::maintenant();
+    /// À chaque image, et aussi fenêtre cachée (au plus une fois par heure, plus à l'arrivée d'une
+    /// réponse) : la recherche quotidienne part d'ici. Vrai : la nouvelle version tourne, quitter.
+    pub fn maj_debut(&mut self) -> bool {
+        if self.maj.debut(&self.ctx) {
+            self.s.maj = self.maj.reglages.clone();
             self.saver.touch();
-            self.fond(move || Evt::Maj(UPDATER.check().ok().flatten()));
         }
+        let v = self.maj.disponible().map(|r| r.tag.clone());
+        crate::fond::version_dispo(v);
+        self.maj_terminee()
+    }
+
+    /// Lance l'installation (pastille, résultat, menu de l'icône) ; le bandeau donne l'avancement.
+    pub fn maj_installer(&mut self) {
+        self.flush();
+        self.maj_actif = true;
+        self.maj.installer(&self.ctx);
     }
 
     fn fond(&self, f: impl FnOnce() -> Evt + Send + 'static) {
@@ -595,6 +607,16 @@ impl App {
                 let _ = tx.send(e);
             }
             c.request_repaint();
+        });
+    }
+
+    /// Comme `fond`, pour une action lancée et pas finie (conversion, espace, commande) : Copper
+    /// ne ferme pas Launcher tant qu'elle dure.
+    fn fond_occupe(&self, f: impl FnOnce() -> Evt + Send + 'static) {
+        let o = socle::copper::Occupe::nouveau();
+        self.fond(move || {
+            let _o = o;
+            f()
         });
     }
 
@@ -625,7 +647,6 @@ impl App {
         self.relire_snippets();
         self.relire_snippets_clip();
         self.converti = None;
-        self.verifier_maj();
         self.q.clear();
         self.prefixe = None;
         if socle::testmode::enabled() {
@@ -780,7 +801,7 @@ impl App {
     pub fn hauteur(&self) -> f32 {
         let liste: f32 = self.lignes().iter().map(|x| x.1).sum::<f32>().min(LISTE_MAX);
         let bilan = if self.bilan_ligne().is_some() { BILAN } else { 0.0 };
-        let maj = if self.installation.etat() == socle::update::Etat::Repos { 0.0 } else { BANDEAU_MAJ };
+        let maj = if self.maj_actif { BANDEAU_MAJ } else { 0.0 };
         CHAMP + bilan + if liste > 0.0 { liste + BAS_LISTE } else { 0.0 } + maj + PIED
     }
 
@@ -862,8 +883,8 @@ impl App {
             }
         }
         res.sort_by_key(|r| ordre.iter().position(|s| s == section(r)));
-        if self.assistant.is_none() && self.vide() && let Some(m) = &self.maj {
-            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour Launcher ({v})", v = m.version), "", Action::Rien).cle("maj"));
+        if self.assistant.is_none() && self.vide() && let Some(m) = self.maj.disponible() {
+            res.insert(0, Res::new(Ico::Repeter, tr!("Mettre à jour Launcher ({v})", v = m.tag), "", Action::Rien).cle("maj"));
         }
         let texte = self.texte();
         if self.q_calc.as_deref() != Some(texte.as_str()) {
@@ -945,6 +966,9 @@ impl App {
     pub fn tick(&mut self) {
         self.en_capture = self.accueil && self.apparence && self.ctx.data(|d| d.get_temp::<usize>(id_raccourcis())).is_some();
         self.hab.debut(&self.ctx);
+        if self.maj_debut() {
+            self.quitter = true;
+        }
         self.pal = *self.hab.palette();
         // Curseur fixe : un curseur qui clignote redessine toute la fenêtre deux fois par
         // seconde (l'accueil couvre l'écran). Le thème est réappliqué quand le fond change.
@@ -1049,10 +1073,6 @@ impl App {
                     self.saver.touch();
                     changer = true;
                 }
-                Evt::Maj(m) => {
-                    self.maj = m;
-                    changer = true;
-                }
             }
         }
         if changer {
@@ -1087,7 +1107,7 @@ impl App {
 
     /// La nouvelle version tourne : on enregistre et on ferme (même barre cachée).
     pub fn maj_terminee(&mut self) -> bool {
-        let fin = self.installation.terminee();
+        let fin = self.maj.terminee();
         if fin {
             self.flush();
         }
@@ -1128,13 +1148,7 @@ impl App {
         let Some(r) = self.res.get(i).cloned() else { return };
         let action = if alt { r.alt.clone().unwrap_or(r.action.clone()) } else { r.action.clone() };
         if r.cle.as_deref() == Some("maj") {
-            if let Some(m) = self.maj.clone()
-                && self.installation.etat() == socle::update::Etat::Repos
-            {
-                self.flush();
-                let c = self.ctx.clone();
-                self.installation.lancer(&UPDATER, &m, move || c.request_repaint());
-            }
+            self.maj_installer();
             return;
         }
         if r.confirmer && self.confirm != Some(i) {
@@ -1233,7 +1247,7 @@ impl App {
         let e = nom.as_ref().and_then(|n| self.s.espaces.iter().find(|e| &e.nom == n)).cloned();
         let (o, faites, vu) = (self.outils(), self.s.bascule.clone(), self.confirme_vu);
         self.msg = Some(("…".into(), false));
-        self.fond(move || Evt::Espace(crate::espace::executer(&cmd, e, &o, faites, vu, &*Self::systeme_espaces())));
+        self.fond_occupe(move || Evt::Espace(crate::espace::executer(&cmd, e, &o, faites, vu, &*Self::systeme_espaces())));
     }
 
     /// Exécute l'action d'un résultat (de la liste ou d'une carte de l'accueil).
@@ -1323,10 +1337,10 @@ impl App {
             self.cacher = true;
         }
         if matches!(&action, Action::Sortie { args, .. } if args.first().map(String::as_str) == Some("--convert")) {
-            self.fond(move || Evt::Converti(integr::executer(&action)));
+            self.fond_occupe(move || Evt::Converti(integr::executer(&action)));
             return;
         }
-        self.fond(move || Evt::Fait(integr::executer(&action)));
+        self.fond_occupe(move || Evt::Fait(integr::executer(&action)));
     }
 
     /// Sans interface (`--action`) : exécute le premier résultat, en attendant le travail lent.
@@ -1661,10 +1675,10 @@ impl App {
         if accueil {
             return Some(CleVerre { accueil, capture: self.capture_n, fond: Fond { source: Source::Uni, ..f }, teintes: t });
         }
-        // barre (maquette A) : verre sombre presque noir et translucide ; opacité choisie tenue telle quelle
-        let sombre = self.hab.sombre();
-        let verre = if f.exact { f.verre } else if sombre { 0.82 } else { f.verre };
-        let teintes = if sombre { Teintes { verre: socle::theme::hex(0x0B0C0F), ..t } } else { t };
+        // barre : la teinte et le flou du curseur tels quels (socle 0.7 : aucun renfort ; sans choix
+        // de l'utilisateur, le socle calcule la teinte de départ qui garde le texte lisible)
+        let verre = f.verre;
+        let teintes = t;
         // flou du verre choisi par l'utilisateur ; presque net : préparé depuis la capture pleine
         // taille (voir `verre_net`), sans flou de base
         let flou = if verre_net(f.flou_verre) { 0.0 } else { 0.1 };
@@ -1878,6 +1892,13 @@ impl App {
         socle::icons::paint(ui.painter(), Rect::from_center_size(pos2(champ.left() + 30.0, cy), vec2(20.0, 20.0)), socle::icons::Icon::Search, p.accent);
         let mut x0 = champ.left() + 52.0;
         let mut droite = champ.right() - 22.0;
+        // Mise à jour prête : la pastille du socle, à droite du champ de la barre (l'accueil a la sienne)
+        if !self.accueil && let Some(r) = self.maj.disponible() {
+            let w = ui.painter().layout_no_wrap(r.tag.clone(), FontId::proportional(12.5), p.on_accent).size().x.max(34.0) + 34.0;
+            let rc = Rect::from_min_size(pos2(droite - w, cy - 11.0), vec2(w, 22.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rc).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| self.maj.pastille(ui, &p));
+            droite = rc.left() - 10.0;
+        }
         if let Some(pf) = self.prefixe {
             let lib = PREFIXES.iter().find(|x| x.0 == pf).map_or("", |x| x.1);
             let g = ui.painter().layout_no_wrap(pf.to_string(), gras(15.0), p.on_accent);
@@ -2152,14 +2173,13 @@ impl App {
         let zone = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), total.min(LISTE_MAX)));
         let clic = self.dessiner_liste(ui, zone);
         // --- Mise à jour en cours ou ratée : le bandeau du socle, visible quoi qu'on tape ---
-        if self.installation.etat() != socle::update::Etat::Repos {
+        {
             let haut = zone.bottom() + if total > 0.0 { BAS_LISTE } else { 0.0 } + 6.0;
             let rc = Rect::from_min_size(pos2(barre.left() + 12.0, haut), vec2(barre.width() - 24.0, BANDEAU_MAJ - 10.0));
-            let mut fin = false;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rc), |ui| fin = socle::ui::maj::bandeau(ui, &p, &self.installation));
-            if fin {
-                self.flush();
-                self.quitter = true;
+            let vu = ui.scope_builder(egui::UiBuilder::new().max_rect(rc), |ui| self.maj.bandeau(ui, &p)).response.rect.height() > 1.0;
+            if vu != self.maj_actif {
+                self.maj_actif = vu;
+                ui.ctx().request_repaint();
             }
         }
 
@@ -2306,7 +2326,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), last_update_check: 0, langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)
@@ -2530,5 +2550,45 @@ mod tests_renommage {
         assert_eq!(std::fs::read(local.join("Launcher").join("jaquettes").join("a.png")).unwrap(), b"png");
         assert!(roam.join("Lanceur.migre").is_dir() && local.join("Lanceur.migre").is_dir() && !roam.join("Lanceur").exists());
         let _ = std::fs::remove_dir_all(&t);
+    }
+}
+
+/// Essai d'une vraie mise à jour (`cargo test -- --ignored essai_maj`) : une copie de l'exe de test,
+/// sous le nom de l'appli dans un dossier temporaire, se remplace par la release publiée.
+#[cfg(test)]
+mod essai_maj {
+    use super::UPDATER;
+
+    #[test]
+    #[ignore]
+    fn essai_maj_lance() {
+        let dossier = std::env::temp_dir().join("LauncherEssaiMaj");
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).unwrap();
+        let copie = dossier.join("Launcher.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &copie).unwrap();
+        let st = std::process::Command::new(&copie).args(["--exact", "app::essai_maj::essai_maj_interne", "--ignored", "--nocapture"]).env("LANCEUR_ESSAI_MAJ", "1").status().unwrap();
+        assert!(st.success());
+        println!("exe remplacé : {}", copie.display());
+    }
+
+    #[test]
+    #[ignore]
+    fn essai_maj_interne() {
+        if std::env::var_os("LANCEUR_ESSAI_MAJ").is_none() {
+            return;
+        }
+        let u = socle::update::Updater { current: "0.0.1", ..UPDATER.clone() };
+        let r = u.check().unwrap().expect("une release publiée");
+        u.install(&r, &|_| {}).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reglages_anciens {
+    #[test]
+    fn un_ancien_reglage_se_lit_toujours() {
+        let s: super::Settings = serde_json::from_str(r#"{"last_update_check": 123, "demarrage": false}"#).unwrap();
+        assert!(!s.demarrage && s.maj.auto && s.maj.derniere == 0);
     }
 }

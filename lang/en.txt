@@ -197,6 +197,7 @@ Maj = Shift
 ↵ ouvrir   Maj+↵ dossier   Tab compléter   ⌫ retirer le préfixe   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ⌫ remove prefix   Esc close
 ↵ ouvrir   Maj+↵ dossier   Tab compléter   ↑↓ choisir   Échap fermer = ↵ open   Shift+↵ folder   Tab complete   ↑↓ select   Esc close
 Mettre à jour Launcher ({v}) = Update Launcher ({v})
+Mettre à jour ({v}) = Update ({v})
 Entrée : installe et relance = Enter to install and restart
 Mise à jour en cours… = Updating…
 Entrée encore pour confirmer : {t} = Press Enter again to confirm: {t}

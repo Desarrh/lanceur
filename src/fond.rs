@@ -27,6 +27,8 @@ pub enum Fond {
     Selection(String),
     /// Case « Démarrer avec Windows » basculée dans le menu.
     Demarrage(bool),
+    /// « Mettre à jour » dans le menu de l'icône.
+    MiseAJour,
     Quitter,
 }
 
@@ -47,6 +49,16 @@ const CMD_OUVRIR: usize = 1;
 const CMD_DEMARRAGE: usize = 2;
 const CMD_QUITTER: usize = 3;
 const CMD_ACCUEIL: usize = 4;
+const CMD_MAJ: usize = 5;
+
+/// Version prête à installer (« v1.2.3 »), pour le menu de l'icône ; posée par l'interface.
+static DISPO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn version_dispo(v: Option<String>) {
+    if let Ok(mut d) = DISPO.lock() {
+        *d = v;
+    }
+}
 
 /// Raccourci global réglable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +368,9 @@ unsafe fn menu(hwnd: HWND) {
         AppendMenuW(m, MF_STRING, CMD_ACCUEIL, w(&libelle(tr!("Accueil"), &a)).as_ptr());
         let chk = if autostart_on() { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(m, MF_STRING | chk, CMD_DEMARRAGE, w(tr!("Démarrer avec Windows")).as_ptr());
+        if let Some(v) = DISPO.lock().ok().and_then(|d| d.clone()) {
+            AppendMenuW(m, MF_STRING, CMD_MAJ, w(&tr!("Mettre à jour ({v})", v = v)).as_ptr());
+        }
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(m, MF_STRING, CMD_QUITTER, w(tr!("Quitter")).as_ptr());
         let mut pt = POINT { x: 0, y: 0 };
@@ -371,6 +386,7 @@ unsafe fn menu(hwnd: HWND) {
                 let _ = autostart_set(on);
                 send(Fond::Demarrage(on));
             }
+            CMD_MAJ => send(Fond::MiseAJour),
             CMD_QUITTER => send(Fond::Quitter),
             _ => {}
         }

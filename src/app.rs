@@ -253,7 +253,12 @@ pub fn charger(reseau: bool) -> Donnees {
     for it in &items {
         index.push(&it.nom, 0);
     }
-    Donnees { items, index, projets: sources::projets(), apps: integr::detecter(), taux: integr::taux(reseau) }
+    let t0 = Instant::now();
+    let apps = integr::detecter();
+    if std::env::var_os("LANCEUR_MESURE").is_some() {
+        eprintln!("détection des applis : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    Donnees { items, index, projets: sources::projets(), apps, taux: integr::taux(reseau) }
 }
 
 /// Mode test : `LANCEUR_DONNEES=<fichier.json>` (`items`, `projets`) remplace les apps, jeux,
@@ -263,6 +268,9 @@ fn donnees_test() -> Option<Donnees> {
     struct T {
         items: Vec<Item>,
         projets: Vec<std::path::PathBuf>,
+        /// Fausses applis (scripts qui répondent comme les vraies) : `control`, `viewer`, `ultimate`.
+        #[serde(default)]
+        exes: HashMap<String, std::path::PathBuf>,
     }
     let f = std::env::var_os("LANCEUR_DONNEES").filter(|_| socle::testmode::enabled())?;
     let t: T = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
@@ -271,7 +279,16 @@ fn donnees_test() -> Option<Donnees> {
         index.push(&it.nom, 0);
     }
     let x = |n: &str| Some(std::path::PathBuf::from(format!("{n}.exe")));
-    let apps = Apps { code: x("Code"), wt: x("wt"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
+    let mut apps = Apps { code: x("Code"), wt: x("wt"), memoire_cherche: true, taches_cli: true, penombre_cli: true, ..Apps::default() };
+    if let Some(c) = t.exes.get("control") {
+        (apps.control, apps.penombre, apps.control_scene, apps.control_micro, apps.control_son) = (Some(c.clone()), Some(c.clone()), true, true, true);
+    }
+    if let Some(v) = t.exes.get("viewer") {
+        (apps.viewer, apps.viewer_convert) = (Some(v.clone()), true);
+    }
+    if let Some(u) = t.exes.get("ultimate") {
+        (apps.ultimate, apps.ultimate_play, apps.ultimate_pick) = (Some(u.clone()), true, true);
+    }
     Some(Donnees { items: t.items, index, projets: t.projets, apps, taux: Default::default() })
 }
 
@@ -333,6 +350,8 @@ enum Evt {
     Fichiers(Arc<Fichiers>, Option<std::time::SystemTime>),
     Async(Req, Vec<Res>),
     Fait(Result<Option<String>, String>),
+    /// Fin d'une conversion Viewer : chemin du fichier créé.
+    Converti(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
     Action(Result<Option<String>, String>, Appris, Option<Res>),
     Maj(Option<socle::update::Release>),
@@ -361,6 +380,8 @@ pub struct App {
     rx: Receiver<Evt>,
     maj: Option<socle::update::Release>,
     maj_en_cours: bool,
+    /// Dernier fichier converti : la barre vide propose de l'ouvrir dans Files.
+    converti: Option<std::path::PathBuf>,
     /// La barre doit se cacher (lu par la boucle principale).
     pub cacher: bool,
     pub quitter: bool,
@@ -477,6 +498,7 @@ impl App {
             rx,
             maj: None,
             maj_en_cours: false,
+            converti: None,
             cacher: false,
             quitter: false,
             focus: true,
@@ -562,6 +584,7 @@ impl App {
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
         self.relire_snippets();
+        self.converti = None;
         self.verifier_maj();
         self.q.clear();
         self.prefixe = None;
@@ -750,6 +773,22 @@ impl App {
                 res.push(Res::new(Ico::Commande, c.label, tr!("Launcher · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
         }
+        // Après une conversion : proposer d'ouvrir le résultat (Files, sinon l'Explorateur).
+        if !self.vide() {
+            self.converti = None;
+        }
+        if self.vide() && let Some(p) = &self.converti {
+            let nom = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dossier = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+            let action = match &self.d.apps.files {
+                Some(f) => Action::Ouvrir { cible: f.to_string_lossy().into_owned(), args: Some(format!("\"{}\"", dossier.replace('"', "'"))), dossier: None },
+                None => Action::Reveler(p.to_string_lossy().into_owned()),
+            };
+            let mut r = Res::new(Ico::Dossier, tr!("Ouvrir dans Files"), nom, action);
+            r.alt = Some(Action::Reveler(p.to_string_lossy().into_owned()));
+            r.section = Some(tr!("Fichier converti").into());
+            res.insert(0, r);
+        }
         // Barre vide : les épinglés d'abord (sans doublon dans les récents).
         if self.vide() && self.sel.is_none() && !self.s.epingles.is_empty() {
             let ep = self.s.epingles.clone();
@@ -918,6 +957,18 @@ impl App {
                         changer = true;
                     }
                 }
+                Evt::Converti(r) => match r {
+                    Ok(Some(chemin)) => {
+                        let p = std::path::PathBuf::from(chemin);
+                        self.msg = Some((tr!("Converti : {f}", f = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false));
+                        self.converti = Some(p);
+                        self.q.clear();
+                        self.prefixe = None;
+                        changer = true;
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.msg = Some((e, true)),
+                },
                 Evt::Action(r, appris, derniere) => {
                     if let Err(e) = r {
                         self.msg = Some((e, true));
@@ -1089,6 +1140,10 @@ impl App {
             }
         } else {
             self.cacher = true;
+        }
+        if matches!(&action, Action::Sortie { args, .. } if args.first().map(String::as_str) == Some("--convert")) {
+            self.fond(move || Evt::Converti(integr::executer(&action)));
+            return;
         }
         self.fond(move || Evt::Fait(integr::executer(&action)));
     }

@@ -17,9 +17,23 @@ fn existe(p: PathBuf) -> Option<PathBuf> {
 /// Valeur d'une chaîne de la ressource de version (`VigieCli`, `MemoireCli`…), lue dans les octets
 /// de l'exe : clé UTF-16 + NUL, bourrage, puis la valeur UTF-16 jusqu'au NUL.
 pub fn marqueur(exe: &Path, cle: &str) -> Option<String> {
-    let b = std::fs::read(exe).ok()?;
+    use std::io::{Read, Seek, SeekFrom};
     let k: Vec<u8> = cle.encode_utf16().chain(Some(0)).flat_map(|u| u.to_le_bytes()).collect();
-    let pos = memfind(&b, &k)? + k.len();
+    // La ressource de version est à la fin de l'exe : on lit d'abord les 4 derniers Mo, tout le fichier seulement ensuite.
+    let mut fichier = std::fs::File::open(exe).ok()?;
+    let taille = fichier.metadata().ok()?.len();
+    let mut b = Vec::new();
+    let mut pos = None;
+    if taille > 4 << 20 && fichier.seek(SeekFrom::End(-(4 << 20))).is_ok() && fichier.read_to_end(&mut b).is_ok() {
+        pos = memfind(&b, &k);
+    }
+    if pos.is_none() {
+        b.clear();
+        fichier.seek(SeekFrom::Start(0)).ok()?;
+        fichier.read_to_end(&mut b).ok()?;
+        pos = memfind(&b, &k);
+    }
+    let pos = pos? + k.len();
     let mut i = pos;
     while b.get(i..i + 2) == Some(&[0, 0]) {
         i += 2;
@@ -36,7 +50,16 @@ pub fn marqueur(exe: &Path, cle: &str) -> Option<String> {
 }
 
 fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
-    h.windows(n.len()).position(|w| w == n)
+    let (premier, suite) = n.split_first()?;
+    let mut i = 0;
+    while let Some(p) = h.get(i..)?.iter().position(|b| b == premier) {
+        let s = i + p;
+        if h.get(s + 1..)?.starts_with(suite) {
+            return Some(s);
+        }
+        i = s + 1;
+    }
+    None
 }
 
 fn sur_path(nom: &str) -> Option<PathBuf> {
@@ -69,17 +92,50 @@ pub fn detecter() -> Apps {
     let memoire = un_de("memoire", ["Clip.exe", "Memoire.exe"]);
     let bilan = un_de("bilan", ["Recap.exe", "Bilan.exe"]);
     let taches = un_de("taches", ["Tasks.exe", "Taches.exe"]);
-    let penombre = existe(dev.join("penombre\\dist\\Penombre.exe"));
     let a_mot = |exe: &Option<PathBuf>, cle: &str, mot: &str| exe.as_deref().and_then(|e| marqueur(e, cle)).is_some_and(|m| m.split_whitespace().any(|x| x == mot));
     let local = env("LOCALAPPDATA").unwrap_or_default();
+    // Mots de la ressource de version d'une appli, sous son nouveau nom de marqueur ou l'ancien.
+    let mots = |exe: &Option<PathBuf>, cles: &[&str]| -> Vec<String> {
+        exe.as_deref().and_then(|e| cles.iter().find_map(|c| marqueur(e, c))).map(|m| m.split_whitespace().map(String::from).collect()).unwrap_or_default()
+    };
+    let un_de2 = |dossiers: &[&str], noms: &[&str]| dossiers.iter().find_map(|d| noms.iter().find_map(|n| existe(dev.join(d).join("dist").join(n))));
+    // Control a remplacé le relais Pénombre : écran, son, micro, scènes.
+    let control = un_de2(&["control", "centre"], &["Control.exe"]);
+    let cm = mots(&control, &["ControlCli", "CentreCli"]);
+    let a = |m: &[String], x: &str| m.iter().any(|y| y == x);
+    let control_ecran = ["niveau", "urgence", "etat"].iter().all(|x| a(&cm, x));
+    let (penombre, penombre_cli) = if control_ecran {
+        (control.clone(), true)
+    } else {
+        let p = existe(dev.join("penombre\\dist\\Penombre.exe"));
+        let ok = ["niveau", "urgence", "etat"].iter().all(|m| a_mot(&p, "PenombreCli", m));
+        (p, ok)
+    };
+    // Ultimate : celui qui sait lancer un jeu (`play`) d'abord, sinon le premier trouvé.
+    let candidats = [dev.join("Launcher\\src-tauri\\target\\release\\Ultimate.exe"), local.join("Ultimate\\Ultimate.exe")];
+    let ultimate_ok = candidats.iter().filter(|p| p.is_file()).find(|p| a(&mots(&Some((*p).clone()), &["UltimateCli"]), "play")).cloned();
+    let ultimate = ultimate_ok.clone().or_else(|| candidats.iter().find(|p| p.is_file()).cloned());
+    let um = mots(&ultimate_ok, &["UltimateCli"]);
+    let viewer = un_de2(&["viewer", "lecteur-universel"], &["Viewer.exe", "lecteur-universel.exe"]);
+    let vm = mots(&viewer, &["ViewerCli", "LecteurCli"]);
     Apps {
+        control_scene: a(&cm, "scene"),
+        control_micro: a(&cm, "micro"),
+        control_son: a(&cm, "volume") && a(&cm, "sortie"),
+        control,
+        ultimate_play: a(&um, "play"),
+        ultimate_pick: a(&um, "play") && a(&um, "pick"),
+        ultimate,
+        viewer_convert: a(&vm, "convert") && a(&vm, "formats"),
+        viewer,
+        files: un_de2(&["files", "explorateur"], &["Files.exe", "Explorateur.exe"]),
         vigie_dev: a_mot(&vigie, "VigieCli", "etat-dev") && a_mot(&vigie, "VigieCli", "couper-dev"),
         memoire_cherche: a_mot(&memoire, "MemoireCli", "chercher"),
         bilan_resume: a_mot(&bilan, "BilanCli", "resume"),
         bilan_chiffres: a_mot(&bilan, "BilanCli", "chiffres"),
         taches_cli: ["ajouter", "comprendre", "lister", "cocher"].iter().all(|m| a_mot(&taches, "TachesCli", m)),
         taches,
-        penombre_cli: ["niveau", "urgence", "etat"].iter().all(|m| a_mot(&penombre, "PenombreCli", m)),
+        penombre_cli,
         penombre,
         tube,
         vigie,
@@ -113,7 +169,9 @@ pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
         Req::Ram => ram(apps),
         Req::Bilan => bilan(apps),
         Req::Claude => sessions_claude(apps),
-        Req::Sorties => sorties(),
+        Req::Sorties => sorties(apps),
+        Req::Formats(ext) => formats(ext, apps),
+        Req::PressePapiers => presse_papiers(),
         Req::TachesComprendre(t) => taches_comprendre(t, apps),
         Req::TachesLister(q) => taches_lister(q.as_deref(), apps),
         Req::PenombreEtat => penombre_etat(apps),
@@ -207,6 +265,8 @@ fn penombre_etat(apps: &Apps) -> Vec<Res> {
     let Some(exe) = &apps.penombre else { return vec![] };
     let Ok((0, out)) = sysw::run_capture(exe, &["--etat", "--json"], Duration::from_millis(800)) else { return vec![] };
     let Ok(j) = serde_json::from_str::<serde_json::Value>(&ligne(&out)) else { return vec![] };
+    // Control range l'écran sous « ecran » ; l'ancien Pénombre le donnait à plat.
+    let j = j.get("ecran").cloned().unwrap_or(j);
     if j.get("lance").and_then(|x| x.as_bool()) == Some(false) {
         return vec![];
     }
@@ -322,17 +382,55 @@ fn taches_lister(q: Option<&str>, apps: &Apps) -> Vec<Res> {
         .unwrap_or_default()
 }
 
-fn sorties() -> Vec<Res> {
+/// Liste lue en direct (rien à lancer pendant la frappe) ; le choix passe par Control s'il est là.
+fn sorties(apps: &Apps) -> Vec<Res> {
     match crate::audio::outputs() {
         Ok(d) => d
             .into_iter()
             .map(|d| {
                 let sous = if d.default { tr!("Sortie actuelle") } else { tr!("Entrée : en faire la sortie par défaut") };
-                Res::new(Ico::Son, d.name, sous, if d.default { Action::Rien } else { Action::Sys(Sys::Sortie(d.id)) })
+                let action = match &apps.control {
+                    _ if d.default => Action::Rien,
+                    Some(c) if apps.control_son => Action::Sortie { exe: c.to_string_lossy().into_owned(), args: vec!["--sortie".into(), d.name.clone()] },
+                    _ => Action::Sys(Sys::Sortie(d.id)),
+                };
+                Res::new(Ico::Son, d.name, sous, action)
             })
             .collect(),
         Err(e) => vec![Res::new(Ico::Son, tr!("Sorties audio illisibles"), e, Action::Rien)],
     }
+}
+
+/// `Viewer --formats <ext>` : une ligne par conversion possible (`cle` = extension d'arrivée).
+fn formats(ext: &str, apps: &Apps) -> Vec<Res> {
+    let Some(exe) = &apps.viewer else { return vec![] };
+    let Ok((0, out)) = sysw::run_capture(exe, &["--formats", ext], Duration::from_millis(1500)) else { return vec![] };
+    let Ok(j) = serde_json::from_str::<serde_json::Value>(&ligne(&out)) else { return vec![] };
+    j.get("targets")
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let e = t.get("ext")?.as_str()?.to_lowercase();
+                    let label = t.get("label").and_then(|x| x.as_str()).unwrap_or(&e).to_string();
+                    let detail = t.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    Some(Res::new(Ico::Fichier, label, detail, Action::Rien).cle(e))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Fichiers copiés dans l'Explorateur ; `cle` = chemin (jamais affiché en entier, jamais journalisé).
+fn presse_papiers() -> Vec<Res> {
+    sysw::clipboard_files()
+        .into_iter()
+        .filter(|p| p.is_file())
+        .map(|p| {
+            let nom = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Res::new(Ico::Fichier, nom, "", Action::Rien).cle(p.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 /// Sessions Claude Code récentes (`~\.claude\projects\<dossier>\<id>.jsonl`), reprises dans un terminal.
@@ -407,9 +505,12 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
         Action::Ouvrir { cible, args, dossier } => sysw::open(cible, args.as_deref(), dossier.as_deref().map(Path::new)).map(|_| None),
         Action::Reveler(p) => sysw::reveal(Path::new(p)).map(|_| None),
         Action::Copier(t) => sysw::set_clipboard(t).map(|_| Some(tr!("Copié dans le presse-papiers").into())),
+        Action::Lancer { exe, args } => sysw::lancer(Path::new(exe), args).map(|_| None),
         Action::Sortie { exe, args } => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (code, out) = sysw::run_capture(Path::new(exe), &a, Duration::from_secs(15))?;
+            // Une conversion de vidéo peut durer ; tout le reste répond tout de suite.
+            let delai = if args.first().map(String::as_str) == Some("--convert") { Duration::from_secs(1800) } else { Duration::from_secs(15) };
+            let (code, out) = sysw::run_capture(Path::new(exe), &a, delai)?;
             let l = ligne(&out);
             if code != 0 && args.first().map(String::as_str) == Some("--copier") {
                 return Err(tr!("Clip n'a pas copié cet élément (protégé ou disparu)").into());
@@ -486,5 +587,59 @@ mod tests {
     #[test]
     fn derniere_ligne() {
         assert_eq!(ligne("a\n\n b \n\n"), "b");
+    }
+
+    /// Faux Viewer : un script qui répond comme lui (aucune vraie conversion).
+    fn faux_viewer(nom: &str, corps: &str) -> PathBuf {
+        let f = std::env::temp_dir().join(format!("launcher-test-{nom}-{}.bat", std::process::id()));
+        std::fs::write(&f, format!("@echo off\r\n{corps}\r\n")).unwrap();
+        f
+    }
+
+    #[test]
+    fn formats_lus_dans_la_reponse_de_viewer() {
+        let f = faux_viewer("formats", r#"echo {"ext":"mov","targets":[{"ext":"mp4","label":"MP4","detail":"vidéo"},{"ext":"GIF","label":"GIF"}]}"#);
+        let apps = Apps { viewer: Some(f.clone()), viewer_convert: true, ..Apps::default() };
+        let v = faire(&Req::Formats("mov".into()), &apps);
+        assert_eq!(v.iter().map(|r| r.cle.clone().unwrap()).collect::<Vec<_>>(), ["mp4", "gif"]);
+        assert_eq!(v[0].titre, "MP4");
+        // Viewer muet ou absent : rien, sans erreur.
+        assert!(faire(&Req::Formats("mov".into()), &Apps::default()).is_empty());
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn conversion_rend_le_chemin_cree_et_les_erreurs() {
+        let ok = faux_viewer("conv-ok", r"echo C:\demo\video.mp4");
+        let a = Action::Sortie { exe: ok.to_string_lossy().into_owned(), args: vec!["--convert".into(), "mp4".into(), r"C:\demo\video.mov".into()] };
+        assert_eq!(executer(&a), Ok(Some(r"C:\demo\video.mp4".into())));
+        let ko = faux_viewer("conv-ko", "echo pas de conversion vers xyz\r\nexit /b 1");
+        let a = Action::Sortie { exe: ko.to_string_lossy().into_owned(), args: vec!["--convert".into(), "xyz".into(), r"C:\demo\video.mov".into()] };
+        assert_eq!(executer(&a), Err("pas de conversion vers xyz".into()));
+        let _ = (std::fs::remove_file(ok), std::fs::remove_file(ko));
+    }
+
+    #[test]
+    fn lancer_ne_bloque_pas_et_signale_un_exe_absent() {
+        assert!(executer(&Action::Lancer { exe: r"C:\absent\Ultimate.exe".into(), args: vec!["--play".into(), "1".into()] }).is_err());
+    }
+
+    #[test]
+    fn etat_ecran_de_control_range_sous_ecran() {
+        let f = faux_viewer("etat", r#"echo {"centre":{},"ecran":{"niveau":"Nuit","luminosite":20},"son":null}"#);
+        let apps = Apps { penombre: Some(f.clone()), penombre_cli: true, ..Apps::default() };
+        let v = faire(&Req::PenombreEtat, &apps);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].sous.contains("20"), "{}", v[0].sous);
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn detection_des_apps_est_rapide() {
+        // Lecture seule : les marqueurs de Control, Viewer et Ultimate sont lus dans leurs exe.
+        let t = std::time::Instant::now();
+        let a = detecter();
+        eprintln!("detecter : {:?} (control {}, viewer {}, ultimate {})", t.elapsed(), a.control.is_some(), a.viewer.is_some(), a.ultimate.is_some());
+        assert!(t.elapsed() < Duration::from_secs(3));
     }
 }

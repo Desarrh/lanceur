@@ -87,11 +87,11 @@ impl App {
         let usage = &self.s.appris.usage;
         let mut vus: Vec<(&sources::Item, u32, u64)> = self.d.items.iter().filter(|it| it.genre != Genre::Commande).filter_map(|it| usage.get(&it.cible).map(|&(n, t)| (it, n, t))).collect();
         vus.sort_by(|a, b| b.2.cmp(&a.2));
-        let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it)), *t)).collect();
+        let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it, &self.d.apps)), *t)).collect();
         vus.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
         let mut frequents: Vec<(Res, u32)> = self.s.epingles.iter().map(|r| (en_grand(r.clone()), 0)).collect();
         let pris = |c: &str| frequents.iter().any(|(r, _)| r.cle.as_deref() == Some(c)) || reprendre.iter().any(|(r, _)| r.cle.as_deref() == Some(c));
-        let autres: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !pris(&it.cible)).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it)), *n)).collect();
+        let autres: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !pris(&it.cible)).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it, &self.d.apps)), *n)).collect();
         frequents.extend(autres);
 
         // Projets : les derniers ouverts par « d », complétés par ceux du dossier de dev.

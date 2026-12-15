@@ -275,6 +275,43 @@ pub fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
     Ok((status.code().unwrap_or(-1), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
+/// Lance un exe sans console et sans l'attendre (arguments séparés, jamais de chaîne de shell).
+pub fn lancer(exe: &Path, args: &[String]) -> Result<(), String> {
+    Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| tr!("Impossible de lancer {exe} : {e}.", exe = exe.display(), e = e))
+}
+
+/// Fichiers copiés dans l'Explorateur (liste CF_HDROP). Le contenu du presse-papiers n'est ni
+/// affiché ni journalisé ici : seuls les chemins de fichiers sont rendus.
+pub fn clipboard_files() -> Vec<PathBuf> {
+    const CF_HDROP: u32 = 15;
+    let mut out = Vec::new();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return out;
+        }
+        let h = GetClipboardData(CF_HDROP);
+        if !h.is_null() {
+            let n = DragQueryFileW(h as _, u32::MAX, std::ptr::null_mut(), 0);
+            for i in 0..n.min(50) {
+                let len = DragQueryFileW(h as _, i, std::ptr::null_mut(), 0) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(h as _, i, buf.as_mut_ptr(), buf.len() as u32);
+                out.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+        }
+        CloseClipboard();
+    }
+    out
+}
+
 /// Copie un texte dans le presse-papiers (CF_UNICODETEXT).
 pub fn set_clipboard(text: &str) -> Result<(), String> {
     // Le presse-papiers peut être tenu par un autre processus : quelques essais.

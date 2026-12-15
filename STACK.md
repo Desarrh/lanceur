@@ -2,6 +2,8 @@
 
 Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A, verre qui floute ce qui est derrière (capture de l'écran), opacité jusqu'à 0 %, raccourci direct de l'accueil, épingles, chiffres de Bilan, textes raccourcis, 12/12). Audit ponytail et revue à froid faits le 10/12, audit ponytail du nouveau code le 11/12.
 
+**0.10.0 : porte d'entrée de la suite.** Mots clairs FR/EN (`mot_cle` dans `moteur.rs`, mêmes résultats que les lettres, résultats normaux dessous), aide `?` et trois astuces sur la barre vide (`aide`), jeux d'Ultimate par `--play <id>` si `UltimateCli` contient `play` (sinon ouverture directe), `--pick` (« à quoi je joue »), scènes, micro, volume et sortie audio par Control (`ControlCli`, ancien `CentreCli`), conversion par Viewer (`--formats` puis `--convert`, jamais vers le format d'origine, résultat proposé dans Files). Tests : actions simulées (rien n'est exécuté), faux exe `.bat` pour l'exécuteur. Lookout n'a pas de commande pause/réveil : non fait.
+
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
 - **Cibles** : ouverture < 50 ms, recherche < 5 ms, CPU ≈ 0 au repos.

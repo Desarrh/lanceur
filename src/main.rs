@@ -432,6 +432,11 @@ impl Runner {
     }
 }
 
+/// La barre se cache quand elle perd le focus, sauf en test et pendant la pipette (elle prend le focus).
+fn cache_sur_perte_de_focus(visible: bool, test: bool, pipette: bool) -> bool {
+    visible && !test && !pipette
+}
+
 impl ApplicationHandler<Evt> for Runner {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
@@ -518,7 +523,7 @@ impl ApplicationHandler<Evt> for Runner {
         let resp = gfx.egui.on_window_event(&gfx.window, &event);
         match event {
             WindowEvent::CloseRequested => self.cacher(),
-            WindowEvent::Focused(false) if self.visible && !socle::testmode::enabled() => self.cacher(),
+            WindowEvent::Focused(false) if cache_sur_perte_de_focus(self.visible, socle::testmode::enabled(), socle::theme::pipette::ouverte()) => self.cacher(),
             WindowEvent::RedrawRequested => self.paint(el),
             _ if resp.repaint => gfx.window.request_redraw(),
             _ => {}
@@ -736,4 +741,16 @@ fn main() {
         zoom: std::env::var("LANCEUR_ECHELLE").ok().and_then(|z| z.parse().ok()).filter(|_| socle::testmode::enabled()).unwrap_or(1.0f32).clamp(0.5, 3.0),
     };
     let _ = event_loop.run_app(&mut runner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_sur_perte_de_focus as cache;
+
+    #[test]
+    fn la_pipette_garde_la_barre_ouverte() {
+        assert!(cache(true, false, false));
+        assert!(!cache(true, false, true), "la pipette prend le focus : la barre reste");
+        assert!(!cache(false, false, false) && !cache(true, true, false));
+    }
 }

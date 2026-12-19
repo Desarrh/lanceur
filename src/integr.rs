@@ -87,7 +87,7 @@ pub fn detecter() -> Apps {
     let dev = crate::sources::racine_dev();
     let tube = existe(dev.join("tube\\dist\\Tube.exe"));
     // applis renommées : nouvel exe d'abord, puis l'ancien nom
-    let un_de = |dossier: &str, noms: [&str; 2]| noms.iter().find_map(|n| existe(dev.join(dossier).join("dist").join(n)));
+    let un_de = |dossier: &str, noms: [&str; 2]| noms.iter().find_map(|n| existe(dev.join(dossier).join("dist").join(n))).or_else(|| socle::voisines::trouver(&[dossier], &noms));
     let vigie = un_de("vigie", ["Lookout.exe", "Vigie.exe"]);
     let memoire = un_de("memoire", ["Clip.exe", "Memoire.exe"]);
     let bilan = un_de("bilan", ["Recap.exe", "Bilan.exe"]);
@@ -98,7 +98,7 @@ pub fn detecter() -> Apps {
     let mots = |exe: &Option<PathBuf>, cles: &[&str]| -> Vec<String> {
         exe.as_deref().and_then(|e| cles.iter().find_map(|c| marqueur(e, c))).map(|m| m.split_whitespace().map(String::from).collect()).unwrap_or_default()
     };
-    let un_de2 = |dossiers: &[&str], noms: &[&str]| dossiers.iter().find_map(|d| noms.iter().find_map(|n| existe(dev.join(d).join("dist").join(n))));
+    let un_de2 = |dossiers: &[&str], noms: &[&str]| dossiers.iter().find_map(|d| noms.iter().find_map(|n| existe(dev.join(d).join("dist").join(n)))).or_else(|| socle::voisines::trouver(dossiers, noms));
     // Control a remplacé le relais Pénombre : écran, son, micro, scènes.
     let control = un_de2(&["control", "centre"], &["Control.exe"]);
     let cm = mots(&control, &["ControlCli", "CentreCli"]);

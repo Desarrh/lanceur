@@ -27,9 +27,9 @@ pub struct Item {
     pub id: Option<String>,
 }
 
-/// Dossier des projets de dev.
+/// Dossier des projets de dev : celui qui contient les applis, où qu'il soit.
 pub fn racine_dev() -> PathBuf {
-    std::env::var_os("LANCEUR_DEV").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Dev"))
+    std::env::var_os("LANCEUR_DEV").map(PathBuf::from).or_else(socle::voisines::racine).unwrap_or_else(|| PathBuf::from("C:\\Dev"))
 }
 
 fn env(k: &str) -> Option<PathBuf> {
